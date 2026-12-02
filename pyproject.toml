@@ -14,15 +14,17 @@ train = ["verl==0.9.1", "vllm==0.24.0", "transformers==5.9.0", "ray", "wandb"]
 dev = ["pytest>=8", "ruff>=0.9"]
 
 [tool.setuptools.packages.find]
-include = ["rltt_baseline*"]
+where = [".", "code"]  # code/: the method package looprl_method
+include = ["rltt_baseline*", "looprl_method*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["."]
+pythonpath = [".", "code"]
 
 [tool.ruff]
 line-length = 100
 extend-exclude = ["third_party"]
+src = [".", "code"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I"]

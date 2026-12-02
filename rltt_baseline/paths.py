@@ -13,6 +13,7 @@ from pathlib import Path
 
 PKG_DIR = Path(__file__).resolve().parent
 SRC_DIR = PKG_DIR.parent  # directory that must be on PYTHONPATH
+CODE_DIR = SRC_DIR / "code"  # the method package looprl_method (code/looprl_method)
 
 
 def _first_existing(env_var: str, candidates) -> Path:

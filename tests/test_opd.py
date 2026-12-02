@@ -1,4 +1,4 @@
-"""OPD (rltt_baseline.opd): teacher, gradient, loss, settings and config wiring (CPU)."""
+"""OPD (looprl_method.opd): teacher, gradient, loss, settings and config wiring (CPU)."""
 
 import json
 import sys
@@ -9,8 +9,9 @@ import torch
 import torch.nn.functional as F
 from omegaconf import OmegaConf
 
+from looprl_method import opd
 from rltt_baseline import config as rcfg
-from rltt_baseline import loop_cd, opd, paths, plc
+from rltt_baseline import loop_cd, paths, plc
 from rltt_baseline.ouro_rltt.rltt_per_loop import extrap_token_stats, per_loop_token_stats
 
 CONFIG = paths.config_file("opd_loopcd_1p4b_8gpu.yaml")
@@ -25,8 +26,10 @@ ENV = {
 V, H, B, S, T = 11, 6, 2, 5, 4
 SAMPLED_SECTION = {"enabled": True, "omega": 0.5, "ref_loop": 1, "estimator": "sampled",
                    "divergence": "reverse"}
-# filled in by the launcher (pure OPD, frozen teacher)
-COEF_DEFAULTS = {"rl_coef": 0.0, "kd_coef": 1.0, "teacher": "frozen"}
+# filled in by the launcher (pure OPD, frozen teacher); the refresh / sharpened-teacher keys
+# (2026-12-02) are present with their defaults in every resolved opd section
+EXTRA_DEFAULTS = {"refresh_ratio": 0.7, "refresh_block": 5, "sharpen_only": False}
+COEF_DEFAULTS = {"rl_coef": 0.0, "kd_coef": 1.0, "teacher": "frozen", **EXTRA_DEFAULTS}
 
 
 @pytest.fixture
@@ -678,7 +681,7 @@ def test_k2_dry_run(env, capsys, monkeypatch):
     resolved = json.loads(capsys.readouterr().out)
     ar = resolved["verl_overrides"]["actor_rollout_ref"]
     assert ar["actor"]["opd"] == {**SAMPLED_SECTION, "estimator": "k2", "rl_coef": 1.0,
-                                  "kd_coef": 0.002, "teacher": "frozen"}
+                                  "kd_coef": 0.002, "teacher": "frozen", **EXTRA_DEFAULTS}
     assert resolved["reference_policy"].startswith("opd teacher: ")
 
 
@@ -778,7 +781,8 @@ def test_grpo_k2_config(env):
     assert cfg.args.seed == 42 and cfg.args.train_file == ENV["LOOPRL_TRAIN_FILE"]
     overrides = rcfg.add_opd_overrides(cfg, rcfg.verl_overrides(cfg), _args())
     assert overrides["actor_rollout_ref"]["actor"]["opd"] == {**GRPO_K2_SECTION,
-                                                             "teacher": "frozen"}
+                                                             "teacher": "frozen",
+                                                             **EXTRA_DEFAULTS}
     assert rcfg.reference_policy_status("rltt", overrides).startswith("opd teacher: ")
 
 
@@ -803,7 +807,7 @@ def test_grpo_k2_dry_run(env, capsys, monkeypatch):
     assert launch.main(["--config", str(GRPO_K2_CONFIG), "--dry-run"]) == 0
     resolved = json.loads(capsys.readouterr().out)
     ar = resolved["verl_overrides"]["actor_rollout_ref"]
-    assert ar["actor"]["opd"] == {**GRPO_K2_SECTION, "teacher": "frozen"}
+    assert ar["actor"]["opd"] == {**GRPO_K2_SECTION, "teacher": "frozen", **EXTRA_DEFAULTS}
     assert ar["loss_agg"] == {"mode": "seq-mean-token-mean", "norm_len": None}
     assert "engine_kwargs" not in ar["rollout"]  # ordinary last-loop rollout
     assert resolved["reference_policy"].startswith("opd teacher: ")
@@ -929,8 +933,85 @@ def test_grpo_k2_online_dry_run(env, capsys, monkeypatch):
     assert launch.main(["--config", str(GRPO_K2_ONLINE_CONFIG), "--dry-run"]) == 0
     resolved = json.loads(capsys.readouterr().out)
     ar = resolved["verl_overrides"]["actor_rollout_ref"]
-    assert ar["actor"]["opd"] == {**GRPO_K2_SECTION, "kd_coef": 0.05, "teacher": "online"}
+    assert ar["actor"]["opd"] == {**GRPO_K2_SECTION, "kd_coef": 0.05, "teacher": "online",
+                                  **EXTRA_DEFAULTS}
     assert ar["loss_agg"] == {"mode": "seq-mean-token-mean", "norm_len": None}
     assert "engine_kwargs" not in ar["rollout"]  # ordinary last-loop rollout
     assert resolved["reference_policy"].startswith("opd teacher (online): ")
     assert resolved["config"]["wandb"]["mode"] == "online"
+
+
+# ---------- the merged paper's configs (user, 2026-12-02): K2, beta = 0.05, w = 0.5 ----------
+
+BETA005_CONFIG = paths.config_file("grpo_k2_loopcd_beta005_1p4b_8gpu.yaml")
+BETA005_SECTION = {**GRPO_K2_SECTION, "kd_coef": 0.05}
+# method keys each config adds to the frozen-anchor config (its derived opd section)
+FAMILY = {
+    "grpo_k2_refresh_loopcd_1p4b_8gpu.yaml": {"teacher": "refresh", "refresh_ratio": 0.7,
+                                              "refresh_block": 5},
+    "grpo_k2_sharpened_1p4b_8gpu.yaml": {"sharpen_only": True},
+    "grpo_k2_w0_1p4b_8gpu.yaml": {"omega": 0.0},
+}
+
+
+def _naming_free(name):
+    cfg = OmegaConf.to_container(rcfg.load_config(str(paths.config_file(name))))
+    cfg["wandb"].pop("run_name")
+    cfg["wandb"].pop("tags")
+    return cfg
+
+
+def test_beta005_config_is_grpo_k2_with_beta_0_05(env):
+    # the frozen-anchor run tpw90n1q = grpo_k2_loopcd_1p4b_8gpu.yaml + opd.kd_coef=0.05
+    new, old = _naming_free(BETA005_CONFIG.name), _naming_free(GRPO_K2_CONFIG.name)
+    assert new["opd"].pop("kd_coef") == 0.05 and old["opd"].pop("kd_coef") == 0.01
+    assert new == old
+    cfg = rcfg.load_config(str(BETA005_CONFIG))
+    assert rcfg.opd_settings(cfg) == opd.OPDSettings(**BETA005_SECTION)
+    assert cfg.wandb.run_name == "grpo-k2-loopcd-w0.5-beta0.05-1p4b"  # tpw90n1q's run name
+
+
+@pytest.mark.parametrize("name", sorted(FAMILY))
+def test_family_configs_add_only_their_method_keys(env, name):
+    new, base = _naming_free(name), _naming_free(BETA005_CONFIG.name)
+    for key, value in FAMILY[name].items():
+        assert new["opd"].pop(key) == value, key
+    base["opd"].pop("omega")
+    new["opd"].pop("omega", None)
+    assert new == base
+    cfg = rcfg.load_config(str(paths.config_file(name)))
+    assert rcfg.opd_settings(cfg) == opd.OPDSettings(**{**BETA005_SECTION, **FAMILY[name]})
+    assert rcfg.loss_agg_settings(cfg).mode == "seq-mean-token-mean"
+
+
+@pytest.mark.parametrize("stem", ["grpo_k2_loopcd_beta005", "grpo_k2_refresh_loopcd",
+                                  "grpo_k2_sharpened"])
+def test_family_2p6b_configs_differ_only_in_the_model(env, stem):
+    small, large = _naming_free(f"{stem}_1p4b_8gpu.yaml"), _naming_free(f"{stem}_2p6b_8gpu.yaml")
+    assert small.pop("model") == {"num_hidden_layers": 24}
+    assert large.pop("model") == {"num_hidden_layers": 48}
+    assert small == large
+
+
+@pytest.mark.parametrize("name,status,run_name", [
+    ("grpo_k2_refresh_loopcd_1p4b_8gpu.yaml", "opd teacher (refreshed anchor): ",
+     "grpo-k2-refresh-loopcd-w0.5-beta0.05-c0.7-1p4b"),
+    ("grpo_k2_sharpened_1p4b_8gpu.yaml", "opd teacher: ", "grpo-k2-sharpened-w0.5-beta0.05-1p4b"),
+    ("grpo_k2_w0_1p4b_8gpu.yaml", "opd teacher: ", "grpo-k2-base-w0-beta0.05-1p4b"),
+    ("grpo_k2_refresh_loopcd_2p6b_8gpu.yaml", "opd teacher (refreshed anchor): ",
+     "grpo-k2-refresh-loopcd-w0.5-beta0.05-c0.7-2p6b"),
+])
+def test_family_dry_runs(env, capsys, monkeypatch, name, status, run_name):
+    from rltt_baseline import launch
+
+    _clean_launch_env(monkeypatch)
+    assert launch.main(["--config", str(paths.config_file(name)), "--dry-run"]) == 0
+    resolved = json.loads(capsys.readouterr().out)
+    ar = resolved["verl_overrides"]["actor_rollout_ref"]
+    expected = {**BETA005_SECTION, "teacher": "frozen", **EXTRA_DEFAULTS,
+                **FAMILY.get(name.replace("_2p6b_", "_1p4b_"), {})}
+    assert ar["actor"]["opd"] == expected
+    assert ar["loss_agg"] == {"mode": "seq-mean-token-mean", "norm_len": None}
+    assert "engine_kwargs" not in ar["rollout"]  # ordinary last-loop rollout
+    assert resolved["reference_policy"].startswith(status)
+    assert resolved["config"]["wandb"]["run_name"] == run_name

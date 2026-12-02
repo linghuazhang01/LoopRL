@@ -49,7 +49,7 @@ What this adds around the vendor script (whose files are not modified; located b
     the vLLM rollout sample from that policy (``config.add_extrap_overrides``).
 17. ``opd.enabled`` (RLTT trainer, not with PLC or extrap) distils the last loop towards the
     frozen initial model's LoopCD policy (``opd.teacher=online``: the current model's own,
-    stop-gradient) on its own rollouts (``rltt_baseline.opd``). Only the
+    stop-gradient) on its own rollouts (``looprl_method.opd``). Only the
     verl 0.9.1 engine path implements it: a verl 0.6.1 launch stops after the dry-run.
 
 GRPO safety: the vendor ``grpo_train.py`` edits ``<model>/modeling_ouro.py`` in place to drop
@@ -99,7 +99,7 @@ from rltt_baseline.config import (
     wandb_key_problem,
     wandb_key_status,
 )
-from rltt_baseline.paths import SRC_DIR, rltt_source_dir
+from rltt_baseline.paths import CODE_DIR, SRC_DIR, rltt_source_dir
 from rltt_baseline.runtime_compat import require_legacy_trainer, runtime_status
 
 TRAINER_MODULES = {"rltt": ("rltt_experiments", "rltt_train"),
@@ -114,7 +114,7 @@ def setup_paths(trainer: str) -> None:
     ``data_utils`` and ``simple_trainer``.
     """
     vendor = rltt_source_dir()
-    paths = [str(p) for p in (SRC_DIR, vendor / TRAINER_MODULES[trainer][0], vendor)]
+    paths = [str(p) for p in (SRC_DIR, CODE_DIR, vendor / TRAINER_MODULES[trainer][0], vendor)]
     for path in reversed(paths):
         if path not in sys.path:
             sys.path.insert(0, path)

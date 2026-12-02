@@ -290,7 +290,7 @@ def test_opd_full_kd_on_the_real_per_loop_outputs(models, divergence):
     window; gradient reaches the student's backbone, never the teacher."""
     import copy
 
-    from rltt_baseline import opd
+    from looprl_method import opd
     from rltt_baseline.ouro_rltt.rltt_per_loop import kd_divergence
 
     _, shared = models
@@ -332,7 +332,7 @@ def test_opd_online_teacher_on_the_real_per_loop_outputs(models):
     (stop-gradient) and needs no teacher model; gradient still reaches the backbone."""
     import copy
 
-    from rltt_baseline import opd
+    from looprl_method import opd
     from rltt_baseline.ouro_rltt.rltt_per_loop import kd_divergence
 
     _, shared = models

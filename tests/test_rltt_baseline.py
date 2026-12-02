@@ -380,7 +380,15 @@ def test_grpo_1p4b_config_matches_2p6b_except_model(env):
                                   "opd_full_fkl_loopcd_1p4b_8gpu.yaml",
                                   "elpo_online_rkl_loopcd_1p4b_8gpu.yaml",
                                   "grpo_k2_loopcd_1p4b_8gpu.yaml",
-                                  "grpo_k2_online_loopcd_1p4b_8gpu.yaml"])
+                                  "grpo_k2_online_loopcd_1p4b_8gpu.yaml",
+                                  "grpo_k2_loopcd_beta005_1p4b_8gpu.yaml",
+                                  "grpo_k2_refresh_loopcd_1p4b_8gpu.yaml",
+                                  "grpo_k2_sharpened_1p4b_8gpu.yaml",
+                                  "grpo_k2_w0_1p4b_8gpu.yaml",
+                                  "grpo_cliphigher_1p4b_8gpu.yaml",
+                                  "grpo_k2_loopcd_beta005_2p6b_8gpu.yaml",
+                                  "grpo_k2_refresh_loopcd_2p6b_8gpu.yaml",
+                                  "grpo_k2_sharpened_2p6b_8gpu.yaml"])
 def test_mini_batch_is_one_accumulated_update(env, name):
     # verl's mini-batch must hold exactly the prompts of the accumulated steps: one update each
     cfg = rcfg.load_config(str(paths.config_file(name)))
@@ -413,8 +421,22 @@ MATCHED_GROUPS = {
              # GRPO + KDRL's k2 term towards the same teacher, beta = 0.01
              "grpo_k2": "grpo_k2_loopcd_1p4b_8gpu.yaml",
              # ... with the online teacher (the current model's LoopCD policy), beta = 0.05
-             "grpo_k2_online": "grpo_k2_online_loopcd_1p4b_8gpu.yaml"},
-    "2.6B": {"grpo": "grpo_baseline_8gpu.yaml", "rltt": "rltt_baseline.yaml"},  # no PLC config
+             "grpo_k2_online": "grpo_k2_online_loopcd_1p4b_8gpu.yaml",
+             # the merged paper (user 2026-12-02): GRPO + k2, beta = 0.05, w = 0.5
+             "grpo_k2_beta005": "grpo_k2_loopcd_beta005_1p4b_8gpu.yaml",  # frozen anchor (tpw90n1q)
+             "grpo_k2_refresh": "grpo_k2_refresh_loopcd_1p4b_8gpu.yaml",  # refreshed anchor (main)
+             "grpo_k2_sharpened": "grpo_k2_sharpened_1p4b_8gpu.yaml",  # frozen sharpened teacher
+             "grpo_k2_w0": "grpo_k2_w0_1p4b_8gpu.yaml",  # frozen w = 0: the base last loop
+             # GRPO + clip-higher 0.28 (its clip_ratio_high is a method key: METHOD_VERL_OVERRIDES)
+             "grpo_cliphigher": "grpo_cliphigher_1p4b_8gpu.yaml"},
+    "2.6B": {"grpo": "grpo_baseline_8gpu.yaml", "rltt": "rltt_baseline.yaml",
+             "grpo_k2_beta005": "grpo_k2_loopcd_beta005_2p6b_8gpu.yaml",
+             "grpo_k2_refresh": "grpo_k2_refresh_loopcd_2p6b_8gpu.yaml",
+             "grpo_k2_sharpened": "grpo_k2_sharpened_2p6b_8gpu.yaml"},  # no PLC config
+}
+# verl overrides that are a config's method (allowed to differ from the group's GRPO config)
+METHOD_VERL_OVERRIDES = {
+    "grpo_cliphigher_1p4b_8gpu.yaml": {("actor_rollout_ref", "actor", "clip_ratio_high"): 0.28},
 }
 # verl settings the GRPO configs must override because grpo_train.py lacks them; rltt_train.py
 # sets the same values from its own options (checked in _method_free_view)
@@ -453,6 +475,8 @@ def _method_free_view(name):
     cfg.pop("loss_agg", None)
     for key in WANDB_NAMING_KEYS:
         cfg["wandb"].pop(key, None)
+    for path, value in METHOD_VERL_OVERRIDES.get(name, {}).items():
+        assert _pop_path(cfg["verl_overrides"], path) == value, (name, path)
     args = cfg["args"]
     if trainer == "grpo":
         assert args.pop("use_ppo") is False
@@ -503,7 +527,8 @@ def test_matched_configs_lock_kl_off_vllm_and_seed(env, name):
     assert {key: rollout[key] for key in explicit} == explicit, name
 
 
-@pytest.mark.parametrize("method", ["grpo", "rltt"])
+@pytest.mark.parametrize("method", ["grpo", "rltt", "grpo_k2_beta005", "grpo_k2_refresh",
+                                    "grpo_k2_sharpened"])
 def test_each_method_differs_between_sizes_only_in_the_model(env, method):
     small = OmegaConf.to_container(rcfg.load_config(str(paths.config_file(
         MATCHED_GROUPS["1.4B"][method]))))
@@ -515,6 +540,20 @@ def test_each_method_differs_between_sizes_only_in_the_model(env, method):
         small["wandb"].pop(key, None)
         large["wandb"].pop(key, None)
     assert small == large, method
+
+
+def test_cliphigher_config_is_the_grpo_config_with_clip_ratio_high(env):
+    # saved at the user's request (2026-12-02): the P1 entropy-control baseline (DAPO clip-higher)
+    high = OmegaConf.to_container(rcfg.load_config(str(paths.config_file(
+        "grpo_cliphigher_1p4b_8gpu.yaml"))))
+    grpo = OmegaConf.to_container(rcfg.load_config(str(GRPO_1P4B_CONFIG)))
+    assert high["verl_overrides"]["actor_rollout_ref"]["actor"].pop("clip_ratio_high") == 0.28
+    assert "clip_ratio_high" not in grpo["verl_overrides"]["actor_rollout_ref"]["actor"]
+    assert high["wandb"].pop("run_name") == "grpo-cliphigher0.28-1p4b"
+    assert "clip-higher" in high["wandb"].pop("tags")
+    grpo["wandb"].pop("run_name")
+    grpo["wandb"].pop("tags")
+    assert high == grpo
 
 
 @pytest.mark.parametrize("group,layers", [("1.4B", 24), ("2.6B", 48)])

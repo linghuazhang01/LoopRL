@@ -7,7 +7,7 @@
 # only in the method (trainer, opd, loss_agg sections, wandb naming; tests/test_rltt_baseline.py).
 # No 2.6B copy.
 #
-# Objective (rltt_baseline.opd, estimator k2, rl_coef 1, kd_coef beta, teacher online):
+# Objective (looprl_method.opd, estimator k2, rl_coef 1, kd_coef beta, teacher online):
 #   teacher  log pi_T = sg[ log_softmax((1 + w) log P^(4)_old - w log P^(1)_old) ]   (temperature 1)
 #            = "distribution 4 + w (distribution 4 - distribution 1)" in log space of the model at the
 #            rollout parameters (the actor's own compute_log_prob pass, teacher_log_probs), not the

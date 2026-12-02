@@ -10,6 +10,10 @@ PLC：最后一轮做 GRPO，前几轮用截断重要性比率的 off-policy 代
 （`rltt_baseline/plc.py`；2026-11-13 起只保留这一种逻辑，旧的 posterior / gate loss / softmax(logp) /
 RLTT-progressive 权重及其配置已删除）。原作代码在 `third_party/RLTT`（submodule，固定 commit，**不修改**）；
 本仓库的适配代码在 `rltt_baseline/`，配置在 `configs/`，细节见 README.md。
+合并论文的方法逻辑（OPD 老师与 loss、刷新锚、锚目录写入；用户 2026-12-02 要求从 `rltt_baseline` 移出）在
+`code/looprl_method/`（包名 `looprl_method`；不叫 `code`，避免遮住标准库的 `code` 模块）。`rltt_baseline` 的
+verl 集成（`verl09_engine` / `verl09_losses` / `verl09_workers` / `verl09_launcher`）只保留调用；导入 `rltt_baseline`
+时会把 `code/` 加进 `sys.path`，launcher 也把它加进 Ray worker 的 `PYTHONPATH`。新的方法逻辑写进 `code/looprl_method/`。
 
 launcher 会强制检查 `AGENTS.md` 的规则 1、2、4（训练文件 SHA256 与行数、seed 42、wandb online 且项目
 `looprl-ouro`），违反就拒绝启动，没有跳过开关；对应常量在 `rltt_baseline/config.py`。
@@ -43,6 +47,11 @@ launcher 会强制检查 `AGENTS.md` 的规则 1、2、4（训练文件 SHA256 �
 | 1.4B：ELPO（实时外推老师：当前模型的 LoopCD 分布，stop-gradient，全词表反向 KL） | — | — | `elpo_online_rkl_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B：GRPO + k2（KDRL 形式，老师同 OPD，β = 0.01） | — | — | `grpo_k2_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B：GRPO + k2，实时老师（当前模型的 LoopCD 分布，stop-gradient，β = 0.05） | — | — | `grpo_k2_online_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
+| 1.4B / 2.6B：合并论文 Ours，冻结锚（GRPO + k2，β = 0.05，w = 0.5；1.4B 即 run `tpw90n1q` 的设置） | — | — | `grpo_k2_loopcd_beta005_1p4b_8gpu.yaml` / `grpo_k2_loopcd_beta005_2p6b_8gpu.yaml`（方法段 `opd`） |
+| 1.4B / 2.6B：合并论文主方法，刷新锚（同上，`teacher: refresh`，c = 0.7，K = 5） | — | — | `grpo_k2_refresh_loopcd_1p4b_8gpu.yaml` / `grpo_k2_refresh_loopcd_2p6b_8gpu.yaml`（方法段 `opd`） |
+| 1.4B / 2.6B：冻结变尖老师（老师 ∝ (P⁽⁴⁾_base)^1.5，没有 loop-1 项） | — | — | `grpo_k2_sharpened_1p4b_8gpu.yaml` / `grpo_k2_sharpened_2p6b_8gpu.yaml`（方法段 `opd`） |
+| 1.4B：冻结 w = 0（老师是 base 自己的第 4 轮） | — | — | `grpo_k2_w0_1p4b_8gpu.yaml`（方法段 `opd`） |
+| 1.4B：GRPO + clip-higher（`clip_ratio_high` 0.28） | `grpo_cliphigher_1p4b_8gpu.yaml` | — | — |
 
 组内**允许**不同的只有：
 
@@ -55,6 +64,9 @@ launcher 会强制检查 `AGENTS.md` 的规则 1、2、4（训练文件 SHA256 �
 - GRPO 配置里为补原作脚本缺失项而写的 `verl_overrides`：`algorithm.use_kl_in_reward: false`、
   `actor.grad_clip: 0.1`、`ref.fsdp_config.param_offload: true`。
   RLTT 脚本通过自己的参数设出同样的值。
+- 例外（用户 2026-12-02）：`grpo_cliphigher_1p4b_8gpu.yaml` 的 `verl_overrides.actor_rollout_ref.actor.clip_ratio_high: 0.28`
+  是它的方法（DAPO clip-higher），登记在测试的 `METHOD_VERL_OVERRIDES`；其余与 GRPO 配置相同
+  （`test_cliphigher_config_is_the_grpo_config_with_clip_ratio_high`）。
 
 其余一切（数据、prompt / 生成长度、每步题数 × 采样数、步数、梯度累积、mini-batch、学习率与调度、
 betas、weight decay、梯度裁剪、KL 系数、temperature、seed、vLLM 参数、checkpoint 内容、`model.num_hidden_layers`、
@@ -130,7 +142,7 @@ betas、weight decay、梯度裁剪、KL 系数、temperature、seed、vLLM 参�
 - `opd_loopcd_1p4b_8gpu.yaml`：老师是**冻结初始模型**的 log π_T = log_softmax((1+w)·log P⁽⁴⁾_base − w·log P⁽¹⁾_base)
   （"分布 4 + w·(分布 4 − 分布 1)"，按 log 空间理解），w = `opd.omega` = 0.5，参照轮 `opd.ref_loop` = 1。
   学生是第 4 轮，rollout 是普通的最后一轮 vLLM。默认**奖励不进入目标**（只记录 `reasoning/*`）。
-  `opd.estimator` 选择三种估计（`rltt_baseline/opd.py`）：
+  `opd.estimator` 选择三种估计（`code/looprl_method/opd.py`）：
   - `sampled`（默认）：只支持反向 KL。A_j = sg[log π_T(y_j) − log P⁽⁴⁾_old(y_j)]，loss = −agg[PPO(A_j)]。
   - `full`：每个回答位置在全词表上精确计算 KL，`opd.divergence` 为 `reverse`（KL(P⁽⁴⁾‖π_T)）或
     `forward`（KL(π_T‖P⁽⁴⁾)）。loss = agg[KL]。
@@ -159,7 +171,26 @@ betas、weight decay、梯度裁剪、KL 系数、temperature、seed、vLLM 参�
     要求存）= `opd_full_rkl_loopcd_1p4b_8gpu.yaml` 加 `teacher: online`、换 wandb 命名（`tests/test_opd.py`
     检查），改全词表反向 KL 配置时要同步改它。目标随学生移动、没有固定点（ELPD 草稿 fact d 预测外推方向
     持续放大），dry-run 的 `reference_policy` 以 `opd teacher (online, full vocabulary)` 开头。
-- 登记在 `MATCHED_GROUPS` 的 1.4B 组；`_method_free_view` 把 `opd` 当作方法段。`opd` 与 `plc`、`extrap`
+  - 合并论文的配置族（用户 2026-12-02）：全部是 GRPO + k2、β = 0.05、w = 0.5、r = 1，因为冻结锚的结果复用
+    run `tpw90n1q`（`grpo_k2_loopcd_1p4b_8gpu.yaml` + 命令行 `opd.kd_coef=0.05`，commit 8d700bc）。
+    `grpo_k2_loopcd_beta005_{1p4b,2p6b}_8gpu.yaml`（冻结锚）是基准；`tests/test_opd.py` 检查其余各份只多出
+    自己的方法键，2.6B 与 1.4B 只差模型：
+    - `opd.teacher: refresh`（主方法，`grpo_k2_refresh_loopcd_*`）：锚先是冻结初始模型；driver
+      （`code/looprl_method/refresh.py`）每步在 rollout 上算 k1 均值 D，按阶段起点每 `opd.refresh_block`（5）步一块，
+      阶段第一块是参照值，之后某块均值 < `opd.refresh_ratio`（0.7）× 参照值就在下一步开始时刷新：actor worker
+      把当前权重写成模型目录 `<output>/opd_refresh/anchor_after_step_<t>`（`code/looprl_method/anchor.py`），再用它
+      重建老师引擎（只换权重，config 仍是 `model.path` 的）。每阶段同一个 w，不设上限。状态逐步写入
+      `<output>/opd_refresh/state.json`，续训时重放规则并加载最后一个锚。wandb 多出 `opd_refresh/*`。
+      只支持 `sampled` / `k2`；dry-run 的 `reference_policy` 以 `opd teacher (refreshed anchor)` 开头。
+      每个锚目录约 5.7 GB（1.4B，float32）/ 10.6 GB（2.6B）。
+    - `opd.sharpen_only: true`（冻结变尖老师，`grpo_k2_sharpened_*`）：老师 log_softmax((1 + w)·log P⁽⁴⁾_a)，
+      去掉 loop-1 项，等于 base 第 4 轮在温度 2/3 下的分布。依赖模型前向的 `extrap_contrast`（2026-12-02 加入），
+      **`LOOPRL_MODEL_DIR` 要用 `prepare_model` 重建**。只支持 `sampled` / `k2`。
+    - `opd.omega: 0.0`（`grpo_k2_w0_1p4b_8gpu.yaml`）：老师是 base 自己的第 4 轮（只有 KL 拉回初始模型）。
+    - 默认值（`teacher: frozen`、`sharpen_only: false`）下 loss 逐位不变；dry-run 的 `opd` 段多出
+      `refresh_ratio`、`refresh_block`、`sharpen_only` 三个键。测试：`tests/test_opd_refresh.py`（规则、续训、
+      锚目录、变尖老师公式、trainer 钩子）。权重同步与引擎重建只能在训练环境验证。
+- 登记在 `MATCHED_GROUPS` 的 1.4B 组（合并论文的配置族另登记在 2.6B 组）；`_method_free_view` 把 `opd` 当作方法段。`opd` 与 `plc`、`extrap`
   不能同时打开，只用于 `trainer: rltt`。
 - loss 聚合：`opd_loopcd_1p4b_8gpu.yaml`（sampled）用 `drgrpo`、`norm_len: 16384`（每个 token 权重相同 =
   整条回答的反向 KL）。两份全词表配置和 GRPO + k2 配置用 `seq-mean-token-mean`（每条回答先在自己的 token

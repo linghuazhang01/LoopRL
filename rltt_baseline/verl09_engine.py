@@ -63,17 +63,17 @@ class OuroFSDPEngine(FSDPEngineWithLMHead):
             raise ValueError("the OPD teacher engine is forward-only")
         teacher = frozen_teacher
         if settings.get("method") == "opd" and forward_only and not frozen_teacher:
-            from rltt_baseline.opd import OPDSettings
+            from looprl_method.opd import OPDSettings
             teacher = OPDSettings.from_mapping(settings.get("opd")).actor_teacher_log_probs
         if teacher:
-            from rltt_baseline.opd import OPDSettings
+            from looprl_method.opd import OPDSettings
             kwargs.update(OPDSettings.from_mapping(settings.get("opd")).teacher_model_kwargs())
         # OPD full: the student's training forward computes the full-vocabulary KL against the
         # frozen teacher model this rank holds (verl09_workers), or, with opd.teacher=online
         # (ELPO), against its own loops' LoopCD distribution (stop-gradient, no teacher model)
         opd_full = None
         if settings.get("method") == "opd" and not forward_only:
-            from rltt_baseline.opd import OPDSettings
+            from looprl_method.opd import OPDSettings
             opd_cfg = OPDSettings.from_mapping(settings.get("opd"))
             if opd_cfg.full_vocab:
                 opd_full = opd_cfg

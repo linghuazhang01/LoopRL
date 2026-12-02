@@ -42,7 +42,9 @@ factory，官方 `modeling_ouro.py` 直接加载会报 `wrapped_fn() got an unex
 ## 目录
 
 ```
-rltt_baseline/              适配代码（Python 包）
+rltt_baseline/              适配代码（Python 包）：原作脚本、verl 0.9.1 引擎 / worker / launcher、PLC、EP-GRPO
+code/looprl_method/         合并论文的方法（Python 包）：OPD 老师与 loss（opd）、刷新锚（refresh）、锚目录写入（anchor）；
+                            rltt_baseline 的 verl 集成调用它，导入 rltt_baseline 时把 code/ 加进 sys.path
 configs/grpo_baseline_8gpu.yaml  GRPO 8 卡训练配置（Ouro-2.6B-Thinking）
 configs/grpo_baseline_1p4b_8gpu.yaml  GRPO 8 卡训练配置（Ouro-1.4B-Thinking，生成 16K，每步更新一次）
 configs/rltt_baseline.yaml  RLTT 论文 Table 6 口径的配置（Ouro-2.6B-Thinking，与 grpo_baseline_8gpu 对齐）
@@ -647,7 +649,7 @@ python -m rltt_baseline.launch --config configs/extrap_grpo_loopcd_1p4b_8gpu.yam
   对应整条回答的反向 KL。两份全词表配置用 `seq-mean-token-mean`（2026-11-23 起；LoopOPD 的归一化，
   每条回答先在自己的 token 上平均、再对回答平均；此前是 `drgrpo`）。GRPO + k2 配置也用
   `seq-mean-token-mean`，两项都先在每条回答内平均、再对回答平均。
-- 代码：`rltt_baseline/opd.py`（设置、loss、监控），全词表 KL 在 `rltt_per_loop.opd_full_kd`。verl 0.9 路径：
+- 代码：`code/looprl_method/opd.py`（设置、loss、监控），全词表 KL 在 `rltt_per_loop.opd_full_kd`。verl 0.9 路径：
   - `sampled`：
     - `verl09_workers.py`：加载 CPU offload 的冻结老师引擎，复用 PLC 锚定项的代码；
     - `verl09_engine.py`：老师前向加 `return_extrap_log_probs`，输出 `teacher_log_probs`；
@@ -712,6 +714,35 @@ python -m rltt_baseline.launch --config configs/elpo_online_rkl_loopcd_1p4b_8gpu
 
 ```bash
 python -m rltt_baseline.launch --config configs/grpo_k2_online_loopcd_1p4b_8gpu.yaml --dry-run
+```
+
+#### 合并论文的配置族（用户 2026-12-02）
+
+全部是 GRPO + k2、β = 0.05、w = 0.5、参照轮 1，loss 聚合 `seq-mean-token-mean`。冻结锚的 1.4B 结果复用 wandb
+run `tpw90n1q`（commit 8d700bc，`grpo_k2_loopcd_1p4b_8gpu.yaml` + `opd.kd_coef=0.05`），所以同族都用它的设置。
+各份只差方法键（`tests/test_opd.py`），2.6B 与 1.4B 只差模型。
+
+| 运行 | 1.4B | 2.6B | 方法键 |
+|---|---|---|---|
+| Ours，冻结锚 | `grpo_k2_loopcd_beta005_1p4b_8gpu.yaml` | `grpo_k2_loopcd_beta005_2p6b_8gpu.yaml` | — |
+| Ours，刷新锚（主方法） | `grpo_k2_refresh_loopcd_1p4b_8gpu.yaml` | `grpo_k2_refresh_loopcd_2p6b_8gpu.yaml` | `teacher: refresh`、`refresh_ratio: 0.7`、`refresh_block: 5` |
+| 冻结变尖老师 | `grpo_k2_sharpened_1p4b_8gpu.yaml` | `grpo_k2_sharpened_2p6b_8gpu.yaml` | `sharpen_only: true` |
+| 冻结 w = 0 | `grpo_k2_w0_1p4b_8gpu.yaml` | — | `omega: 0.0` |
+| GRPO + clip-higher | `grpo_cliphigher_1p4b_8gpu.yaml` | — | `clip_ratio_high: 0.28`（GRPO 配置） |
+
+- **刷新规则**（`code/looprl_method/refresh.py`）：每步在 rollout 上算 D = k1 均值（log P⁽⁴⁾_old − log π_T）；按阶段起点
+  每 5 步一块，阶段第一块是参照值；某块均值 < 0.7 × 参照值时，下一步开始前把 actor 当前权重写到
+  `<output>/opd_refresh/anchor_after_step_<t>`，再用它重建老师引擎。依据是冻结锚 `tpw90n1q` 的 KL 曲线：规则
+  首次在第 30 步后触发，预期 100 步内刷新 3 次（范围 1–4），见 `plan/method_story_refresh.md` 4.3。
+- **记录**：`<output>/opd_refresh/state.json`（每步的 D、每次刷新的步数、参照值、锚目录、同步耗时）；wandb 的
+  `opd_refresh/kl_k1`、`phase`、`refreshes`、`reference`、`threshold`、`refreshed`、`scheduled`。
+- **续训**：driver 按 state.json 重放规则，加载最后一个锚；第 N 步的 checkpoint 恰好该刷新时，从恢复的权重重新刷新。
+- **变尖老师**依赖模型前向新加的 `extrap_contrast`，`LOOPRL_MODEL_DIR` 要用 `prepare_model` 重建。
+- 权重同步和老师重建只在 verl 0.9.1 训练环境里跑得到，CPU 测试覆盖规则、续训、锚目录写入和变尖老师公式
+  （`tests/test_opd_refresh.py`）。
+
+```bash
+python -m rltt_baseline.launch --config configs/grpo_k2_refresh_loopcd_1p4b_8gpu.yaml --dry-run
 ```
 
 ### LoopCD 跨轮对比解码评测（只用于评测）

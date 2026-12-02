@@ -28,9 +28,10 @@ on the last ``loop_kd_window`` predicting positions (the response tokens), and `
 softmax(((1 + w) log P^(T) - w log P^(r)) / temperature) (``extrap_omega`` = w,
 ``extrap_ref_loop`` = r, ``extrap_adaptive``, ``extrap_delta_cap``; the reference loop is
 stop-gradient unless ``extrap_ref_grad``), with the policy's entropy, the per-position strength
-and the last loop's top-2 margin (``rltt_per_loop.extrap_token_stats``).
+and the last loop's top-2 margin (``rltt_per_loop.extrap_token_stats``). ``extrap_contrast=False``
+drops the reference loop: softmax((1 + w) log P^(T) / temperature) (the OPD sharpened teacher).
 
-Full-vocabulary OPD (``rltt_baseline.opd``, estimator ``full``) uses two more switches.
+Full-vocabulary OPD (``looprl_method.opd``, estimator ``full``) uses two more switches.
 ``return_loop_hidden_states`` (the frozen teacher) adds ``loop_hidden_states``: the T normed
 per-loop hidden states (B, S, H). ``return_opd_kd`` (the trained student) takes the teacher's
 reference- and last-loop hidden states (``opd_teacher_hidden_states``) and its
@@ -106,6 +107,7 @@ class OuroForCausalLM(_OfficialOuroForCausalLM):
         extrap_adaptive: bool = False,
         extrap_delta_cap: Optional[float] = None,
         extrap_ref_grad: bool = False,
+        extrap_contrast: bool = True,
         return_loop_hidden_states: bool = False,
         return_opd_kd: bool = False,
         opd_teacher_hidden_states=None,
@@ -203,6 +205,7 @@ class OuroForCausalLM(_OfficialOuroForCausalLM):
                 ref_grad=extrap_ref_grad,
                 temperature=log_prob_temperature,
                 chunk_size=getattr(self.config, "rltt_logprob_chunk_size", None),
+                contrast=extrap_contrast,
             )
 
         opd_kd = None

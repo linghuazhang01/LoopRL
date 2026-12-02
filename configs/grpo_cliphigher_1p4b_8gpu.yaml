@@ -1,0 +1,158 @@
+# GRPO + clip-higher (P1 baseline of the merged paper: the default entropy-control baseline) on
+# Ouro-1.4B-Thinking. Saved at the user's request (2026-12-02).
+# = grpo_baseline_1p4b_8gpu.yaml with verl_overrides.actor_rollout_ref.actor.clip_ratio_high 0.28
+#   (DAPO, Yu et al. 2025: the PPO ratio's upper clip bound 1 + 0.28 instead of 1 + 0.2, so
+#   low-probability tokens with a positive advantage can grow more and the entropy collapses less).
+#   The lower bound stays 1 - 0.2 and everything else is the GRPO config's (same loss aggregation
+#   seq-mean-token-mean, data, lengths, optimisation, rollout, audit).
+# The 1.4B comparison group: clip_ratio_high is this config's method key (the only verl override
+#   allowed to differ; tests/test_rltt_baseline.py METHOD_VERL_OVERRIDES).
+# Read by the verl 0.9.1 objective (rltt_baseline.verl09_losses: clip_ratio_high of the actor
+#   config, passed to plc.grpo_policy_loss).
+# Launch: python -m rltt_baseline.launch --config <this file> [dot-list overrides]
+
+trainer: grpo
+
+args:  # keys = dest names of grpo_train.py argparse options
+  # model: Ouro-1.4B-Thinking dir built by rltt_baseline.prepare_model (official weights + compat
+  # edit);
+  # grpo_train.py edits <model>/modeling_ouro.py in place, so never point at the official dir.
+  model_path: ${oc.env:LOOPRL_MODEL_DIR}
+  total_ut_steps: 4
+  no_lora: true
+  no_sft_checkpoint: true
+
+  # data: the 14,684-row merged filtered set (AGENTS.md rule 1; the launcher refuses any other
+  # file: SHA256 and row count are checked), a verl parquet whose prompts are used unchanged.
+  # MATH-500 for optional validation (vendor conversion, RLTT prompt).
+  train_file: ${oc.env:LOOPRL_TRAIN_FILE}
+  math500_test_file: ${oc.env:LOOPRL_MATH500_JSONL}
+  max_prompt_length: 2048     # SAPD; longer prompts are filtered out
+  max_completion_length: 16384 # SAPD
+
+  # GRPO
+  use_ppo: false
+  num_generations: 8          # rollouts per prompt (group size)
+  num_prompts_per_batch: 64   # vendor sets data.train_batch_size = this x num_generations;
+                              # the real batch is set explicitly in verl_overrides below
+  temperature: 1.0
+  beta: 0.0                     # KL off (verl_overrides: use_kl_loss false, kl_loss_coef 0)
+
+  # optimisation
+  learning_rate: 1.0e-6
+  weight_decay: 0.1
+  max_grad_norm: 0.1          # vendor only passes this to the (unused) critic; see verl_overrides
+  warmup_ratio: 0.1
+  gradient_accumulation_steps: 1  # one optimizer update per step (2.6B config: 2)
+  num_train_epochs: 5
+  max_steps: 100              # paper Table 6; one step = one 64-prompt rollout batch = one update
+  seed: 42
+
+  # memory / rollout
+  ppo_max_token_len: 32768    # per-GPU token budget; must be >= prompt + generation (18,432)
+  log_prob_max_token_len: 32768
+  dataloader_num_workers: 4
+  use_vllm: true
+  no_vllm: false
+  vllm_gpu_memory_utilization: 0.5
+  vllm_tensor_parallel_size: 1
+  vllm_enforce_eager: false
+
+  # resources and outputs
+  n_gpus: 8
+  nnodes: 1
+  output_dir: ${oc.env:LOOPRL_OUTPUT_DIR}
+  save_steps: 1               # checkpoints feed the per-loop gradient probe (condition B)
+  logging_steps: 1
+
+  # validation (off, as in the RLTT paper runs)
+  no_validation: true
+  skip_initial_validation: true
+  eval_steps: 5
+  val_batch_size: 64
+  val_max_new_tokens: 16384
+
+loss_agg:
+  # user 2026-11-14: the original GRPO mean (DeepSeekMath): each response averaged over its own
+  # tokens, then mean over all responses; independent of the micro-batch split
+  mode: seq-mean-token-mean
+
+wandb:
+  enabled: true
+  mode: online                  # required (AGENTS.md); WANDB_API_KEY comes from env.local
+  project: looprl-ouro            # one wandb project for every method and size
+  entity: null
+  run_name: grpo-cliphigher0.28-1p4b
+  tags: [grpo, clip-higher, baseline, ouro-1.4b-thinking, deepmath-level6]
+  notes: null
+  dir: ${args.output_dir}
+
+verl_overrides:
+  data:
+    seed: ${args.seed}          # dataloader shuffle seed; verl default null ignores args.seed
+    train_batch_size: 64      # prompts per rollout batch -> 64 x 8 = 512 rollouts
+  algorithm:
+    use_kl_in_reward: false   # vendor GRPO adds KL to the reward; never in the reward here
+  actor_rollout_ref:
+    model:
+      override_config:
+        # HF actor forward = the last loop, the loop vLLM samples from. With the Ouro config's
+        # early_exit_threshold 1.0, the official forward takes per token the first loop whose
+        # cumulative exit probability reaches 1.0, an earlier loop when bf16 rounds it to 1.
+        # Read only by the official forward (GRPO log-probs, RLTT's old_log_probs); the
+        # per-loop RLTT / PLC forward and vLLM never use it.
+        early_exit_threshold: null
+    rollout:
+      max_num_batched_tokens: 32768  # vLLM tokens per scheduler step; verl default 8192 is
+                                     # below max_model_len 18,432, which verl refuses with
+                                     # chunked prefill on (both vendor scripts turn it on)
+      # sampling and engine settings written out (verl 0.6.1 defaults, same for every method)
+      top_p: 1.0                     # no nucleus truncation
+      top_k: -1                      # no top-k truncation
+      do_sample: true                # sample at args.temperature, not greedy
+      ignore_eos: false              # stop at EOS
+      max_num_seqs: 1024             # vLLM concurrent sequences cap
+      dtype: bfloat16                # vLLM weights / activations
+    actor:
+      ppo_mini_batch_size: 64 # = the 64 prompts of one step -> one update per step
+      grad_clip: 0.1          # vendor leaves the verl default 1.0
+      clip_ratio_high: 0.28   # clip-higher (DAPO); the lower bound stays clip_ratio 0.2
+      use_kl_loss: false        # KL loss disabled in every config of the comparison groups
+      kl_loss_coef: 0.0
+      optim:
+        betas: [0.9, 0.99]    # paper Table 6; both vendor scripts use (0.9, 0.999)
+      checkpoint:
+        save_contents: [model, optimizer, extra, hf_model]  # hf_model: loadable by the probe
+    ref:
+      fsdp_config:
+        param_offload: true   # RLTT ref_offload
+  trainer:
+    logger: [wandb, console]
+    max_actor_ckpt_to_keep: 2  # save every step; retain the two latest actor checkpoints
+
+rollout:
+  # full: stock vLLM (one KV cache per loop). decode_last: prompts keep every loop's KV,
+  # generated tokens keep only the last loop's (rltt_baseline.vllm_decode_last); verl then also
+  # logs the rollout / training log-prob mismatch. Training forwards always use the full KV.
+  kv_layout: full
+
+env:
+  TOKENIZERS_PARALLELISM: "false"
+
+model:
+  num_hidden_layers: 24       # Ouro-1.4B-Thinking (2.6B: 48); checked against config.json
+
+audit:
+  # Per-loop token distributions on every response token (rltt_baseline.loop_audit), written to
+  # <output_dir>/audit/step_<step>/. On in every config of the comparison groups (shared key):
+  # read-only, no extra forward (hooks the compute_log_prob pass), so the loss is unchanged; it
+  # costs an lm_head call per loop on the response tokens and about 220 bytes per token on disk
+  # before compression.
+  loop_distribution:
+    enabled: true
+    every_n_steps: 1    # audited steps: 1, 1 + n, 1 + 2n, ...
+    top_k: 5
+    save_tokens: true   # false keeps summary.json and responses.jsonl, not the per-token arrays
+    chunk_tokens: 512   # response tokens per lm_head call; lower it if the audit runs out of memory
+    loop_weights: true  # also per-token exit_pdf (n, T) and, in PLC runs, the PLC loop weights
+                        # plc_weight (n, T); 16 bytes per token each

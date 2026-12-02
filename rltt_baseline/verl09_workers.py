@@ -72,18 +72,64 @@ class LoopRLActorRolloutRefWorker(ActorRolloutRefWorker):
                          and self.looprl_settings.get("plc", {}).get("init_kl_coef", 0.) > 0):
                 # Frozen initial model: the PLC anchor, or the OPD teacher (the base model's
                 # LoopCD policy). This engine loads only model.path, never actor checkpoint
-                # state, so a resumed run keeps the same anchor / teacher.
-                anchor_config = deepcopy(self.actor.config)
-                anchor_config.engine_config.forward_only = True
-                anchor_config.engine_config.model_dtype = "float32"
-                anchor_config.engine_config.param_offload = True
-                anchor_config.optimizer_config = None
-                self.initial_anchor = OuroTrainingWorker(anchor_config)
-                self.initial_anchor.reset()
-                self.initial_anchor.engine.looprl_settings = self.looprl_settings
-                self.initial_anchor.engine.looprl_opd_teacher = opd
+                # state, so a resumed run keeps the same anchor / teacher (opd.teacher=refresh:
+                # the driver reloads the refreshed anchor on resume, looprl_method.refresh).
+                self.initial_anchor = self._new_anchor_engine()
         if self._is_ref:
             self.ref.engine.looprl_settings = self.looprl_settings
+
+    def _new_anchor_engine(self, weights_dir=None):
+        """A forward-only, CPU-offloaded float32 engine of the actor's model (collective).
+
+        ``weights_dir`` (the refreshed OPD anchor) replaces only the weights: the model config
+        (with its override_config), tokenizer and generation config stay those of model.path,
+        and the anchor directory carries the same config.json (``looprl_method.anchor``).
+        """
+        anchor_config = deepcopy(self.actor.config)
+        anchor_config.engine_config.forward_only = True
+        anchor_config.engine_config.model_dtype = "float32"
+        anchor_config.engine_config.param_offload = True
+        anchor_config.optimizer_config = None
+        if weights_dir is not None:
+            anchor_config.model_config.local_path = weights_dir  # a mutable HFModelConfig field
+        anchor = OuroTrainingWorker(anchor_config)
+        anchor.reset()
+        anchor.engine.looprl_settings = self.looprl_settings
+        anchor.engine.looprl_opd_teacher = self.looprl_settings.get("method") == "opd"
+        return anchor
+
+    def _replace_opd_teacher(self, weights_dir):
+        import gc
+
+        import torch
+
+        if self.initial_anchor is None or self.looprl_settings.get("method") != "opd":
+            raise RuntimeError("only an OPD run with a teacher engine can move its anchor")
+        old, self.initial_anchor = self.initial_anchor, None
+        del old
+        gc.collect()
+        torch.cuda.empty_cache()
+        self.initial_anchor = self._new_anchor_engine(weights_dir)
+
+    @register(dispatch_mode=Dispatch.ONE_TO_ALL)
+    def refresh_opd_anchor(self, path):
+        """opd.teacher=refresh: anchor <- the actor's current weights (all ranks together).
+
+        Rank 0 writes the actor's full state dict to ``path`` as a model directory
+        (``looprl_method.anchor``), then every rank rebuilds the teacher engine from it.
+        """
+        from looprl_method.anchor import save_engine_as_model_dir
+
+        source = self.actor.config.model_config.local_path
+        save_engine_as_model_dir(self.actor.engine, source, path)
+        self._replace_opd_teacher(path)
+        return path
+
+    @register(dispatch_mode=Dispatch.ONE_TO_ALL)
+    def load_opd_anchor(self, path):
+        """opd.teacher=refresh, resumed run: rebuild the teacher engine from a saved anchor."""
+        self._replace_opd_teacher(path)
+        return path
 
     @register(dispatch_mode=make_nd_compute_dataproto_dispatch_fn(mesh_name="actor"))
     def compute_log_prob(self, data):

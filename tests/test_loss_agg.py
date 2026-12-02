@@ -18,7 +18,8 @@ ENV = {
     "LOOPRL_OUTPUT_DIR": "/out/loss_agg",
     "LOOPRL_ENV_FILE": "/nonexistent/env.local",  # never read a real env.local in tests
 }
-GRPO_CONFIGS = ("grpo_baseline_1p4b_8gpu.yaml", "grpo_baseline_8gpu.yaml")
+GRPO_CONFIGS = ("grpo_baseline_1p4b_8gpu.yaml", "grpo_baseline_8gpu.yaml",
+                "grpo_cliphigher_1p4b_8gpu.yaml")
 # EP-GRPO uses GRPO's aggregation, so extrap.omega=0 is the GRPO config's loss
 EXTRAP_CONFIGS = ("extrap_grpo_loopcd_1p4b_8gpu.yaml",)
 PLC_CONFIGS = ("plc_grpo_loopaux_1p4b_8gpu.yaml", "plc_grpo_loopaux_nokl_1p4b_8gpu.yaml",
@@ -32,7 +33,14 @@ OPD_FULL_CONFIGS = ("opd_full_rkl_loopcd_1p4b_8gpu.yaml", "opd_full_fkl_loopcd_1
                     "elpo_online_rkl_loopcd_1p4b_8gpu.yaml")
 # GRPO + k2 (opd section with rl_coef 1): GRPO's aggregation for both terms, so opd.kd_coef=0 is
 # the GRPO config's loss
-GRPO_K2_CONFIGS = ("grpo_k2_loopcd_1p4b_8gpu.yaml", "grpo_k2_online_loopcd_1p4b_8gpu.yaml")
+GRPO_K2_CONFIGS = ("grpo_k2_loopcd_1p4b_8gpu.yaml", "grpo_k2_online_loopcd_1p4b_8gpu.yaml",
+                   "grpo_k2_loopcd_beta005_1p4b_8gpu.yaml",
+                   "grpo_k2_refresh_loopcd_1p4b_8gpu.yaml",
+                   "grpo_k2_sharpened_1p4b_8gpu.yaml",
+                   "grpo_k2_w0_1p4b_8gpu.yaml",
+                   "grpo_k2_loopcd_beta005_2p6b_8gpu.yaml",
+                   "grpo_k2_refresh_loopcd_2p6b_8gpu.yaml",
+                   "grpo_k2_sharpened_2p6b_8gpu.yaml")
 DRGRPO = LossAggSettings(mode="drgrpo", norm_len=16384)
 SEQ = LossAggSettings(mode="seq-mean-token-mean")
 

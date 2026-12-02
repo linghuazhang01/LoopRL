@@ -63,7 +63,7 @@ A config file has these top-level keys:
     torch.compile, CUDA graphs for decode batches; ``rollout.calculate_log_probs`` on unless
     ``rollout.log_probs: false``). Not with ``rollout.kv_layout=decode_last``.
 ``opd``
-    OPD (``rltt_baseline.opd``): on-policy distillation of the last loop towards the frozen
+    OPD (``looprl_method.opd``): on-policy distillation of the last loop towards the frozen
     initial model's LoopCD policy log_softmax((1 + w) log P^(T)_base - w log P^(r)_base),
     per-token reverse KL on the last loop's own rollouts; the reward is not in the objective.
     ``trainer: rltt`` only, not with ``plc`` or ``extrap``, verl 0.9.1 engine path only (a
@@ -75,7 +75,10 @@ A config file has these top-level keys:
     the outcome advantages is off, the reward is not in the objective) and ``kd_coef`` (1: the
     weight beta of the divergence); the loss is ``rl_coef * GRPO + kd_coef * divergence``;
     ``teacher`` (``frozen``: the initial model; ``online``: ELPO, the current model's own LoopCD
-    distribution with a stop-gradient, no teacher copy).
+    distribution with a stop-gradient, no teacher copy; ``refresh``: the anchor starts frozen
+    and is moved to the current model when the KL rule fires, ``looprl_method.refresh``,
+    with ``refresh_ratio`` (0.7) and ``refresh_block`` (5); sampled-token estimators only) and
+    ``sharpen_only`` (false; true drops the reference loop: log_softmax((1 + w) log P^(T)_a)).
     When enabled the section is passed as ``actor_rollout_ref.actor.opd`` (and to the engine
     settings). The frozen teacher is a float32 copy of the initial model
     (``actor_rollout_ref.model.path``): a CPU-offloaded engine for ``sampled``, an unsharded copy
@@ -107,10 +110,10 @@ from typing import Dict, List, Mapping, MutableMapping, Optional
 
 from omegaconf import DictConfig, OmegaConf
 
+from looprl_method.opd import OPDSettings
 from rltt_baseline import decode_last, loop_cd
 from rltt_baseline.extrap import ExtrapSettings
 from rltt_baseline.loss_agg import LossAggSettings
-from rltt_baseline.opd import OPDSettings
 from rltt_baseline.plc import PLCSettings
 
 SECTIONS = ("trainer", "args", "wandb", "verl_overrides", "env", "rollout", "model", "audit",
@@ -774,10 +777,18 @@ def reference_policy_status(trainer: str, overrides: dict) -> str:
                     "holds a frozen, unsharded float32 copy of the initial model "
                     "(actor_rollout_ref.model.path) and runs its per-loop forward in each "
                     "training micro-batch")
+        if opd_cfg is not None and opd_cfg.enabled and opd_cfg.refresh_teacher:
+            return ("opd teacher (refreshed anchor): no vendor reference worker; the actor worker "
+                    "loads a CPU-offloaded float32 copy of the initial model (actor_rollout_ref."
+                    "model.path) as the OPD teacher, runs its per-loop forward once per step and "
+                    "rebuilds it from the actor's current weights when the KL rule fires "
+                    f"(opd.refresh_ratio {opd_cfg.refresh_ratio}, opd.refresh_block "
+                    f"{opd_cfg.refresh_block}; <output>/opd_refresh)")
         if opd_cfg is not None and opd_cfg.enabled:
+            form = (" (sharpened last loop, no reference loop)" if opd_cfg.sharpen_only else "")
             return ("opd teacher: no vendor reference worker; the actor worker loads a frozen, "
                     "CPU-offloaded float32 copy of the initial model (actor_rollout_ref.model."
-                    "path) as the OPD teacher and runs its per-loop forward once per step")
+                    f"path) as the OPD teacher{form} and runs its per-loop forward once per step")
         plc_values = actor_values.get("plc")
         if plc_values and PLCSettings.from_mapping(plc_values).uses_init_model:
             return ("plc anchor: no vendor reference worker; the PLC actor worker loads a frozen, "

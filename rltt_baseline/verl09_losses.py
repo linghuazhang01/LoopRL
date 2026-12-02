@@ -45,7 +45,7 @@ def objective(config, settings, output, batch):
             output["log_probs"].detach(), output["entropy"], output["extrap_omega"],
             output["extrap_margin"], weights, ell[..., -1].detach(), mask))
     elif method == "opd":
-        from rltt_baseline import opd
+        from looprl_method import opd
         cfg = opd.OPDSettings.from_mapping(settings.get("opd"))
         # the batch's GRPO advantages enter only with opd.rl_coef > 0 (default 0: pure OPD)
         teacher = batch.get("teacher_log_probs")

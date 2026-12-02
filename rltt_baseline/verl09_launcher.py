@@ -95,8 +95,13 @@ def run(config):
     from verl.utils import tensordict_utils as tu
     from verl.workers.utils.padding import left_right_2_no_padding, no_padding_2_padding
 
-    class LoopRLTrainer(RayPPOTrainer):
+    from looprl_method.refresh import RefreshTrainerMixin
+
+    class LoopRLTrainer(RefreshTrainerMixin, RayPPOTrainer):
         def _compute_old_log_prob(self, batch):
+            # opd.teacher=refresh: a refresh scheduled by the previous step (or the anchor of a
+            # resumed run) moves the teacher before this step's teacher log-probs
+            refresh = self._opd_refresh_before_old_log_prob()
             td = left_right_2_no_padding(batch.to_tensordict())
             calculate_sum = self.config.actor_rollout_ref.actor.get("calculate_sum_pi_squared", False)
             tu.assign_non_tensor(td, global_steps=self.global_steps,
@@ -127,6 +132,8 @@ def run(config):
             if method == "opd" and sampled and "teacher_log_probs" not in result:
                 raise RuntimeError("OPD needs the frozen teacher's log probabilities "
                                    "(teacher_log_probs)")
+            # D_t = k1 token mean on this step's rollouts; may schedule a refresh for step t + 1
+            self._opd_refresh_after_old_log_prob(refresh, result, batch.batch["response_mask"])
             return DataProto.from_tensordict(tu.get_tensordict(result)), tu.get(output, "metrics")["mfu"]
 
     class LoopRLTaskRunner(BaseTaskRunner):

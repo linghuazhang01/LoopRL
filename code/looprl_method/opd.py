@@ -28,6 +28,22 @@ refreshed every step. The fixed point of distillation then moves with the studen
 argument of the ELPD draft predicts the contrast log P^(4) - log P^(r) to keep growing); this is
 the "refreshed teacher" ablation of the frozen teacher.
 
+``teacher: refresh`` (the merged paper's main method, user 2026-12-02) starts from the frozen
+teacher and moves its anchor in steps: the driver (``looprl_method.refresh``) measures the
+k1 mean D of KL(P^(4) || pi_T) on every step's rollouts and averages it over blocks of
+``refresh_block`` (K = 5) steps; the first block of a phase is the phase's reference D_ref, and the
+first later block whose mean is below ``refresh_ratio`` (c = 0.7) times D_ref ends the phase. At the
+start of the next step the actor's current weights are written to a model directory and the
+teacher engine is rebuilt from it (anchor <- theta), so the teacher becomes the current model's
+LoopCD distribution, frozen until the next refresh. Every phase uses the same w (no cap on the
+accumulated extrapolation, user decision). Sampled-token estimators only. Design and the
+calibration on the frozen-anchor run: ``plan/method_story_refresh.md`` 4.3.
+
+``sharpen_only: true`` (the "sharpened teacher" control) drops the reference loop:
+log pi_T = log_softmax((1 + w) log P^(4)_a / temperature), the anchor's last loop sharpened by the
+same factor, without the loop-r term. With the frozen anchor it isolates what the loop-1 term adds
+to the LoopCD teacher beyond lowering the temperature.
+
 Student and rollouts. The student is the trained model's last loop P^(4) (the loop evaluated with
 w_eval = 0); vLLM samples the rollouts from it, as in GRPO / RLTT / PLC (on-policy).
 
@@ -82,7 +98,8 @@ import torch
 from rltt_baseline import plc
 
 ESTIMATORS = ("sampled", "full", "k2")
-TEACHERS = ("frozen", "online")  # frozen initial model | the current model (stop-gradient)
+# frozen initial model | the current model (stop-gradient) | anchor refreshed by a KL threshold
+TEACHERS = ("frozen", "online", "refresh")
 SAMPLED_TOKEN_ESTIMATORS = ("sampled", "k2")   # need the teacher's sampled-token log-probs
 DIVERGENCES = ("reverse", "forward")
 
@@ -99,6 +116,10 @@ class OPDSettings:
     rl_coef: float = 0.0  # weight of GRPO on the outcome advantages (0: the reward is not used)
     kd_coef: float = 1.0  # beta: weight of the divergence term
     teacher: str = "frozen"  # frozen initial model | online: the current model (stop-gradient)
+    #                          | refresh: anchor <- current model when the KL to it stalls
+    refresh_ratio: float = 0.7  # c: refresh when a block mean of D < c * the phase's first block
+    refresh_block: int = 5      # K: steps per block of D (teacher: refresh only)
+    sharpen_only: bool = False  # teacher log_softmax((1 + w) log P^(4)_a): no reference-loop term
 
     @classmethod
     def from_mapping(cls, values: Optional[Mapping]) -> "OPDSettings":
@@ -108,19 +129,21 @@ class OPDSettings:
         if unknown:
             raise KeyError(f"unknown opd keys {sorted(unknown)}; allowed {sorted(names)}")
         merged = {**asdict(cls()), **values}
-        if not isinstance(merged["enabled"], bool):
-            raise TypeError(f"opd.enabled must be a bool, got {merged['enabled']!r}")
+        for name in ("enabled", "sharpen_only"):
+            if not isinstance(merged[name], bool):
+                raise TypeError(f"opd.{name} must be a bool, got {merged[name]!r}")
         for name in ("estimator", "divergence", "teacher"):
             if not isinstance(merged[name], str):
                 raise TypeError(f"opd.{name} must be a string, got {merged[name]!r}")
-        for name in ("omega", "rl_coef", "kd_coef"):
+        for name in ("omega", "rl_coef", "kd_coef", "refresh_ratio"):
             value = merged[name]
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 raise TypeError(f"opd.{name} must be a number, got {value!r}")
             merged[name] = float(value)
-        ref = merged["ref_loop"]
-        if isinstance(ref, bool) or not isinstance(ref, int):
-            raise TypeError(f"opd.ref_loop must be an integer, got {ref!r}")
+        for name in ("ref_loop", "refresh_block"):
+            value = merged[name]
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise TypeError(f"opd.{name} must be an integer, got {value!r}")
         settings = cls(**merged)
         settings.validate()
         return settings
@@ -154,10 +177,35 @@ class OPDSettings:
             if self.omega == 0:
                 raise ValueError("opd.teacher=online with opd.omega=0 makes the teacher the "
                                  "student itself: the loss and its gradient are zero")
+        if not 0 < self.refresh_ratio < 1:
+            raise ValueError(f"opd.refresh_ratio must be in (0, 1), got {self.refresh_ratio!r}")
+        if self.refresh_block < 1:
+            raise ValueError(f"opd.refresh_block must be >= 1, got {self.refresh_block!r}")
+        if self.refresh_teacher:
+            if not self.sampled_teacher:
+                raise ValueError("opd.teacher=refresh is implemented for the sampled-token "
+                                 f"estimators {SAMPLED_TOKEN_ESTIMATORS} (the refreshed anchor "
+                                 "rebuilds the teacher engine)")
+            if self.omega == 0:
+                raise ValueError("opd.teacher=refresh with opd.omega=0: after a refresh the "
+                                 "teacher is the student itself")
+        if self.sharpen_only:
+            if self.omega == 0:
+                raise ValueError("opd.sharpen_only with opd.omega=0 is the plain anchor last "
+                                 "loop; use opd.omega=0 without sharpen_only")
+            if self.full_vocab:
+                raise ValueError("opd.sharpen_only is implemented for the sampled-token "
+                                 f"estimators {SAMPLED_TOKEN_ESTIMATORS}")
 
     @property
     def full_vocab(self) -> bool:
         return self.estimator == "full"
+
+    @property
+    def refresh_teacher(self) -> bool:
+        """The teacher's anchor is refreshed to the current model by the KL-threshold rule
+        (``looprl_method.refresh``); it starts as the frozen initial model."""
+        return self.teacher == "refresh"
 
     @property
     def online_teacher(self) -> bool:
@@ -201,17 +249,29 @@ class OPDSettings:
     def teacher_model_kwargs(self) -> dict:
         """Keyword arguments of the per-loop forward (``modeling_ouro.py``) that give the
         teacher's log-probs on the sampled tokens: LoopCD-Logits with a fixed strength, no clip.
-        The teacher runs without gradient, so ``extrap_ref_grad`` is irrelevant (kept False)."""
-        return {"return_extrap_log_probs": True, "extrap_omega": self.omega,
-                "extrap_ref_loop": self.ref_loop, "extrap_adaptive": False,
-                "extrap_delta_cap": None, "extrap_ref_grad": False}
+        The teacher runs without gradient, so ``extrap_ref_grad`` is irrelevant (kept False).
+        ``sharpen_only`` adds ``extrap_contrast=False`` (the sharpened last loop, no reference
+        loop); without it the kwargs are unchanged."""
+        kwargs = {"return_extrap_log_probs": True, "extrap_omega": self.omega,
+                  "extrap_ref_loop": self.ref_loop, "extrap_adaptive": False,
+                  "extrap_delta_cap": None, "extrap_ref_grad": False}
+        if self.sharpen_only:
+            kwargs["extrap_contrast"] = False
+        return kwargs
 
     def describe(self) -> str:
+        if self.online_teacher:
+            source = "teacher: the current model, stop-gradient"
+        elif self.refresh_teacher:
+            source = (f"teacher: anchor refreshed to the current model when a {self.refresh_block}"
+                      f"-step block mean of KL k1 < {self.refresh_ratio} x the phase's first block")
+        else:
+            source = "teacher: frozen initial model"
+        form = ("sharpened anchor last loop, no reference loop" if self.sharpen_only
+                else "LoopCD of the anchor")
         return (f"omega={self.omega} ref_loop={self.ref_loop} estimator={self.estimator} "
                 f"divergence={self.divergence} rl_coef={self.rl_coef} kd_coef={self.kd_coef} "
-                f"teacher={self.teacher} ("
-                + ("teacher: the current model, stop-gradient" if self.online_teacher
-                   else "teacher: frozen initial model") + ")")
+                f"teacher={self.teacher} ({source}; {form})")
 
 
 def opd_full_loss(kd: torch.Tensor, response_mask: torch.Tensor, loss_agg_mode: str = "token-mean",

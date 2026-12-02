@@ -7,7 +7,7 @@
 # opd.divergence and the wandb naming (tests/test_opd.py). No 2.6B copy.
 # Design: research/opd_loopcd_design_2026-11-22.md.
 #
-# Objective (rltt_baseline.opd, estimator full):
+# Objective (looprl_method.opd, estimator full):
 #   teacher  log pi_T = log_softmax((1 + w) log P^(4)_base - w log P^(1)_base)    (temperature 1)
 #            = "distribution 4 + w (distribution 4 - distribution 1)" in log space, w = opd.omega,
 #            computed by a FROZEN copy of the initial model (never the current model)

@@ -6,7 +6,7 @@
 # group: it differs from the other 1.4B configs only in the method (trainer, opd, loss_agg sections,
 # wandb naming; tests/test_rltt_baseline.py). No 2.6B copy.
 #
-# Objective (rltt_baseline.opd, estimator full, teacher online):
+# Objective (looprl_method.opd, estimator full, teacher online):
 #   teacher  log pi_T = sg[ log_softmax((1 + w) log P^(4)_theta - w log P^(1)_theta) ]   (temperature 1)
 #            = "distribution 4 + w (distribution 4 - distribution 1)" in log space of the model being
 #            trained, read from loop 1 and loop 4 of the student's own training forward; no gradient

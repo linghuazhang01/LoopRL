@@ -17,7 +17,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 ROOT="$(cd "$HERE/.." && pwd -P)"
 SRC="$ROOT/src"; [[ -d "$SRC/rltt_baseline" ]] || SRC="$ROOT"
 source "$LOOPRL_VENV/bin/activate"
-export PYTHONPATH="$SRC${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONPATH="$SRC:$SRC/code${PYTHONPATH:+:$PYTHONPATH}"
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1
 export VLLM_WORKER_MULTIPROC_METHOD=spawn PYTHONDONTWRITEBYTECODE=1
 python3 -u -m rltt_baseline.launch --dry-run --config "$CONFIG" "$@" > /dev/null
