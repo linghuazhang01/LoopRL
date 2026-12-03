@@ -59,12 +59,19 @@ class NativeLoopAudit(LoopAudit):
     def measure(self, data, inputs, hidden, gates):
         # Native dense engine right-pads whole sequences, unlike the legacy
         # left-padded prompt/right-padded response representation.
-        prompt_lengths = data["prompts"].offsets().diff()
-        response_lengths = data["responses"].offsets().diff()
+        if data["prompts"].is_nested:
+            prompt_lengths = data["prompts"].offsets().diff()
+            response_lengths = data["responses"].offsets().diff()
+            labels = data["responses"].values()
+        else:
+            width = data["prompts"].shape[1]
+            mask = data["attention_mask"].bool()
+            prompt_lengths = mask[:, :width].sum(-1)
+            response_lengths = mask[:, width:].sum(-1)
+            labels = data["responses"][mask[:, width:]]
         rows = torch.repeat_interleave(torch.arange(len(prompt_lengths), device=hidden[0].device), response_lengths)
         positions = torch.cat([torch.arange(int(p) - 1, int(p + r) - 1, device=rows.device)
                                for p, r in zip(prompt_lengths, response_lengths)])
-        labels = data["responses"].values()
         stats = distribution_stats([h[rows, positions] for h in hidden], self.lm_head, labels,
                                    self._temperature, self.top_k, self.chunk_tokens)
         record = {name: value.numpy() for name, value in stats.items()}

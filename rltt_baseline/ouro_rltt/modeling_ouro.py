@@ -54,6 +54,8 @@ from typing import Dict, List, Optional
 import torch
 from transformers.modeling_outputs import CausalLMOutputWithPast
 
+# Explicit dependency for Transformers' dynamic-module cache traversal.
+from .configuration_ouro import OuroConfig  # noqa: F401
 from .modeling_ouro_base import *  # noqa: F401,F403
 from .modeling_ouro_base import OuroForCausalLM as _OfficialOuroForCausalLM
 from .rltt_per_loop import (
@@ -79,6 +81,12 @@ class RLTTCausalLMOutput(CausalLMOutputWithPast):
 
 
 class OuroForCausalLM(_OfficialOuroForCausalLM):
+    # Transformers 5 uses target -> source mappings; older releases use lists.
+    from transformers import __version__ as _transformers_version
+    _tied_weights_keys = ({"lm_head.weight": "model.embed_tokens.weight"}
+                          if int(_transformers_version.split(".")[0]) >= 5
+                          else ["lm_head.weight"])
+
     def forward(
         self,
         input_ids: Optional[torch.LongTensor] = None,

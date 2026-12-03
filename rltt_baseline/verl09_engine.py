@@ -1,6 +1,7 @@
 """Padded Ouro engine registered alongside verl's native FSDP backends."""
 from contextlib import nullcontext
 from copy import deepcopy
+from dataclasses import replace
 
 import torch
 from verl.utils import tensordict_utils as tu
@@ -20,12 +21,12 @@ def to_nested_output(value, lengths):
 class OuroFSDPEngine(FSDPEngineWithLMHead):
     def _build_module(self):
         # Registry key differs, but construction is the native HF language model path.
-        original = self.model_config.model_type
-        self.model_config.model_type = "language_model"
+        original = self.model_config
+        self.model_config = replace(original, model_type="language_model")
         try:
             return super()._build_module()
         finally:
-            self.model_config.model_type = original
+            self.model_config = original
 
     def forward_step(self, micro_batch, loss_function, forward_only):
         if self.ulysses_sequence_parallel_size != 1:
@@ -137,6 +138,5 @@ class OuroFSDPEngine(FSDPEngineWithLMHead):
 
 class OuroTrainingWorker(TrainingWorker):
     def __init__(self, config):
-        config = deepcopy(config)
-        config.model_type = "looprl_ouro"
+        config = replace(deepcopy(config), model_type="looprl_ouro")
         super().__init__(config)
