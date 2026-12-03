@@ -35,11 +35,13 @@ OPD_FULL_CONFIGS = ("opd_full_rkl_loopcd_1p4b_8gpu.yaml", "opd_full_fkl_loopcd_1
 # the GRPO config's loss
 GRPO_K2_CONFIGS = ("grpo_k2_loopcd_1p4b_8gpu.yaml", "grpo_k2_online_loopcd_1p4b_8gpu.yaml",
                    "grpo_k2_loopcd_beta005_1p4b_8gpu.yaml",
-                   "grpo_k2_refresh_loopcd_1p4b_8gpu.yaml",
+                   "grpo_k2_refresh_kl003_loopcd_1p4b_8gpu.yaml",
+                   "grpo_k2_refresh_init07_loopcd_1p4b_8gpu.yaml",
                    "grpo_k2_sharpened_1p4b_8gpu.yaml",
                    "grpo_k2_w0_1p4b_8gpu.yaml",
                    "grpo_k2_loopcd_beta005_2p6b_8gpu.yaml",
-                   "grpo_k2_refresh_loopcd_2p6b_8gpu.yaml",
+                   "grpo_k2_refresh_kl003_loopcd_2p6b_8gpu.yaml",
+                   "grpo_k2_refresh_init07_loopcd_2p6b_8gpu.yaml",
                    "grpo_k2_sharpened_2p6b_8gpu.yaml")
 DRGRPO = LossAggSettings(mode="drgrpo", norm_len=16384)
 SEQ = LossAggSettings(mode="seq-mean-token-mean")

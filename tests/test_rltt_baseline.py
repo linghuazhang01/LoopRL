@@ -382,12 +382,14 @@ def test_grpo_1p4b_config_matches_2p6b_except_model(env):
                                   "grpo_k2_loopcd_1p4b_8gpu.yaml",
                                   "grpo_k2_online_loopcd_1p4b_8gpu.yaml",
                                   "grpo_k2_loopcd_beta005_1p4b_8gpu.yaml",
-                                  "grpo_k2_refresh_loopcd_1p4b_8gpu.yaml",
+                                  "grpo_k2_refresh_kl003_loopcd_1p4b_8gpu.yaml",
+                                  "grpo_k2_refresh_init07_loopcd_1p4b_8gpu.yaml",
                                   "grpo_k2_sharpened_1p4b_8gpu.yaml",
                                   "grpo_k2_w0_1p4b_8gpu.yaml",
                                   "grpo_cliphigher_1p4b_8gpu.yaml",
                                   "grpo_k2_loopcd_beta005_2p6b_8gpu.yaml",
-                                  "grpo_k2_refresh_loopcd_2p6b_8gpu.yaml",
+                                  "grpo_k2_refresh_kl003_loopcd_2p6b_8gpu.yaml",
+                                  "grpo_k2_refresh_init07_loopcd_2p6b_8gpu.yaml",
                                   "grpo_k2_sharpened_2p6b_8gpu.yaml"])
 def test_mini_batch_is_one_accumulated_update(env, name):
     # verl's mini-batch must hold exactly the prompts of the accumulated steps: one update each
@@ -424,14 +426,17 @@ MATCHED_GROUPS = {
              "grpo_k2_online": "grpo_k2_online_loopcd_1p4b_8gpu.yaml",
              # the merged paper (user 2026-12-02): GRPO + k2, beta = 0.05, w = 0.5
              "grpo_k2_beta005": "grpo_k2_loopcd_beta005_1p4b_8gpu.yaml",  # frozen anchor (tpw90n1q)
-             "grpo_k2_refresh": "grpo_k2_refresh_loopcd_1p4b_8gpu.yaml",  # refreshed anchor (main)
+             # refreshed anchor (main): fixed KL 0.03 | 0.7 x the first 5 steps' KL
+             "grpo_k2_refresh_kl003": "grpo_k2_refresh_kl003_loopcd_1p4b_8gpu.yaml",
+             "grpo_k2_refresh_init07": "grpo_k2_refresh_init07_loopcd_1p4b_8gpu.yaml",
              "grpo_k2_sharpened": "grpo_k2_sharpened_1p4b_8gpu.yaml",  # frozen sharpened teacher
              "grpo_k2_w0": "grpo_k2_w0_1p4b_8gpu.yaml",  # frozen w = 0: the base last loop
              # GRPO + clip-higher 0.28 (its clip_ratio_high is a method key: METHOD_VERL_OVERRIDES)
              "grpo_cliphigher": "grpo_cliphigher_1p4b_8gpu.yaml"},
     "2.6B": {"grpo": "grpo_baseline_8gpu.yaml", "rltt": "rltt_baseline.yaml",
              "grpo_k2_beta005": "grpo_k2_loopcd_beta005_2p6b_8gpu.yaml",
-             "grpo_k2_refresh": "grpo_k2_refresh_loopcd_2p6b_8gpu.yaml",
+             "grpo_k2_refresh_kl003": "grpo_k2_refresh_kl003_loopcd_2p6b_8gpu.yaml",
+             "grpo_k2_refresh_init07": "grpo_k2_refresh_init07_loopcd_2p6b_8gpu.yaml",
              "grpo_k2_sharpened": "grpo_k2_sharpened_2p6b_8gpu.yaml"},  # no PLC config
 }
 # verl overrides that are a config's method (allowed to differ from the group's GRPO config)
@@ -527,8 +532,8 @@ def test_matched_configs_lock_kl_off_vllm_and_seed(env, name):
     assert {key: rollout[key] for key in explicit} == explicit, name
 
 
-@pytest.mark.parametrize("method", ["grpo", "rltt", "grpo_k2_beta005", "grpo_k2_refresh",
-                                    "grpo_k2_sharpened"])
+@pytest.mark.parametrize("method", ["grpo", "rltt", "grpo_k2_beta005", "grpo_k2_refresh_kl003",
+                                    "grpo_k2_refresh_init07", "grpo_k2_sharpened"])
 def test_each_method_differs_between_sizes_only_in_the_model(env, method):
     small = OmegaConf.to_container(rcfg.load_config(str(paths.config_file(
         MATCHED_GROUPS["1.4B"][method]))))

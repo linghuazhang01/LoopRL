@@ -1,26 +1,32 @@
 """Refreshed OPD anchor (``opd.teacher: refresh``): the driver-side KL-threshold rule and its state.
 
-The merged paper's main method (user 2026-12-02; calibration on the frozen-anchor run ``tpw90n1q``
-in ``plan/method_story_refresh.md`` 4.3). The teacher is the LoopCD distribution of an anchor copy
-of the model (``looprl_method.opd``); the anchor starts as the frozen initial model and is moved to
-the current model in steps:
+The merged paper's main method (user 2026-12-02; rule revised 2026-12-03, calibration on the
+frozen-anchor run ``tpw90n1q`` and the online-anchor run in ``plan/method_story_refresh.md`` 4.3).
+The teacher is the LoopCD distribution of an anchor copy of the model (``looprl_method.opd``); the
+anchor starts as the frozen initial model and is moved to the current model in steps:
 
 - D_t: the token mean, over the response tokens of step t's rollouts, of
   k1 = log P^(4)_old(y) - log pi_T(y), the unbiased on-policy estimate of KL(P^(4) || pi_T) (the
   value of k2 overstates the KL by 14-24 % on the frozen-anchor run, so k2 is not used here).
-- Blocks: D is averaged over blocks of K = ``refresh_block`` consecutive steps, counted from the
-  start of each phase (phase 0 starts at step 1).
-- The first block of a phase is its reference D_ref. The first later block whose mean is below
-  c * D_ref (c = ``refresh_ratio``) ends the phase after its last step t.
-- At the start of step t + 1 the actor's weights (after step t's update, i.e. the policy that
-  samples step t + 1) are written to ``<output>/opd_refresh/anchor_after_step_<t>`` and the teacher
-  engine is rebuilt from that directory: the teacher becomes the current model's LoopCD
-  distribution, frozen until the next refresh. A new phase starts at step t + 1.
+- The statistic compared with the threshold is the mean of D over the latest W =
+  ``refresh_window`` steps, checked at every step once those W steps all lie in the current phase
+  (phase 0 starts at step 1; a phase starts at the step after a refresh).
+- The threshold kappa is fixed for the whole run, given in one of two ways:
+  ``refresh_threshold`` (an absolute KL, e.g. 0.03), or ``refresh_ratio`` c: kappa = c * the mean
+  of D over the run's first W steps (D_1 .. D_W, the frozen initial anchor), set at step W.
+- When the W-step mean falls below kappa after step t, at the start of step t + 1 the actor's
+  weights (after step t's update, i.e. the policy that samples step t + 1) are written to
+  ``<output>/opd_refresh/anchor_after_step_<t>`` and the teacher engine is rebuilt from that
+  directory: the teacher becomes the current model's LoopCD distribution, frozen until the next
+  refresh. A new phase starts at step t + 1, so a phase lasts at least W steps.
 
-With c = 0.7, K = 5 the rule replayed on the frozen-anchor run refreshes first after step 30
-(reference 0.0434, threshold 0.0304, block 26-30 = 0.0283). Every phase uses the same w (no cap on
-the accumulated extrapolation, user decision); the measured effective strength is reported per
-phase.
+On the frozen-anchor run both forms (kappa = 0.03, or 0.7 x the first 5 steps = 0.0304) first fire
+after step 27. The online-anchor run, whose D is the current model's distance to its own LoopCD
+distribution (where every phase starts after a refresh), stays near 0.042, and the frozen-anchor
+plateau is about 0.021, so kappa = 0.03 lies between the two. A fixed kappa slows the refreshes
+down as the extrapolation accumulates (a sharper anchor starts its phase at a larger D). If the
+first window of a phase is already below kappa, the anchor moves every W steps; the driver logs a
+warning. Every phase uses the same w (no cap, user decision).
 
 The state (every step's D, the refresh events and their anchor directories) is written to
 ``<output>/opd_refresh/state.json`` after every step. A resumed run (first step N > 1) replays the
@@ -56,12 +62,40 @@ def kl_k1_token_mean(old_log_probs, teacher_log_probs, response_mask) -> float:
     return float(((old_log_probs.float() - teacher_log_probs.float()) * mask).sum()) / total
 
 
+@dataclass(frozen=True)
+class RefreshRule:
+    """``window`` W and exactly one of ``threshold`` (a fixed KL) or ``ratio`` (c: kappa = c * the
+    mean D of the run's first W steps)."""
+
+    window: int
+    threshold: Optional[float] = None
+    ratio: Optional[float] = None
+
+    def __post_init__(self):
+        w = self.window
+        if isinstance(w, bool) or not isinstance(w, int) or w < 1:
+            raise ValueError(f"refresh window must be an integer >= 1, got {w!r}")
+        if (self.threshold is None) == (self.ratio is None):
+            raise ValueError("give exactly one of the refresh threshold (a fixed KL) and the "
+                             f"refresh ratio (x the first window's mean); got threshold "
+                             f"{self.threshold!r}, ratio {self.ratio!r}")
+        if self.threshold is not None and not (0 < self.threshold < math.inf):
+            raise ValueError(f"refresh threshold must be a finite KL > 0, got {self.threshold!r}")
+        if self.ratio is not None and not 0 < self.ratio < 1:
+            raise ValueError(f"refresh ratio must be in (0, 1), got {self.ratio!r}")
+
+    def describe(self) -> str:
+        kappa = (f"{self.threshold}" if self.threshold is not None
+                 else f"{self.ratio} x the mean of steps 1-{self.window}")
+        return f"the latest {self.window}-step mean of KL k1 < {kappa}"
+
+
 @dataclass
 class RefreshEvent:
-    after_step: int       # last step of the block that met the rule; anchor = weights after it
+    after_step: int       # last step of the window that met the rule; anchor = weights after it
     phase: int            # the phase this event ends (0: the frozen initial anchor)
-    block_mean: float     # mean D of that block
-    reference: float      # the phase's reference D_ref (its first block's mean)
+    window_mean: float    # mean D of steps after_step - W + 1 .. after_step
+    threshold: float      # kappa
     anchor_dir: Optional[str] = None  # set once the anchor has been written and loaded
     executed_at_step: Optional[int] = None
     sync_seconds: Optional[float] = None
@@ -70,27 +104,25 @@ class RefreshEvent:
 class RefreshController:
     """The KL-threshold rule over consecutive steps 1, 2, ... (no I/O)."""
 
-    def __init__(self, ratio: float, block: int):
-        if not 0 < ratio < 1:
-            raise ValueError(f"refresh ratio must be in (0, 1), got {ratio!r}")
-        if isinstance(block, bool) or not isinstance(block, int) or block < 1:
-            raise ValueError(f"refresh block must be an integer >= 1, got {block!r}")
-        self.ratio = float(ratio)
-        self.block = block
+    def __init__(self, rule: RefreshRule):
+        self.rule = rule
         self.values: Dict[int, float] = {}
         self.events: List[RefreshEvent] = []
         self.phase = 0
-        self.reference: Optional[float] = None
-        self._buffer: List[float] = []
+        self.phase_start = 1   # first step of the current phase
+        self.initial: Optional[float] = None   # mean D of steps 1 .. W
+        self.threshold: Optional[float] = rule.threshold
+        self.window_mean: Optional[float] = None  # latest W-step mean inside the phase
         self.last_step = 0
 
     @property
-    def threshold(self) -> Optional[float]:
-        return None if self.reference is None else self.ratio * self.reference
+    def window_fill(self) -> int:
+        """Steps of the current phase in the window (W: the rule is checked)."""
+        return min(self.last_step - self.phase_start + 1, self.rule.window)
 
     def observe(self, step: int, value: float) -> Optional[RefreshEvent]:
-        """Record D at ``step`` (must follow the previous step); return the event if the block
-        that ends here meets the rule."""
+        """Record D at ``step`` (must follow the previous step); return the event if the W-step
+        mean ending here is below the threshold."""
         if step != self.last_step + 1:
             raise ValueError(f"steps must be consecutive: got {step} after {self.last_step}")
         value = float(value)
@@ -98,32 +130,33 @@ class RefreshController:
             raise ValueError(f"KL estimate at step {step} is not finite: {value!r}")
         self.values[step] = value
         self.last_step = step
-        self._buffer.append(value)
-        if len(self._buffer) < self.block:
+        window = self.rule.window
+        if step == window and self.initial is None:
+            self.initial = sum(self.values[s] for s in range(1, window + 1)) / window
+            if self.rule.ratio is not None:
+                self.threshold = self.rule.ratio * self.initial
+        if self.window_fill < window:
+            self.window_mean = None
             return None
-        mean = sum(self._buffer) / len(self._buffer)
-        self._buffer = []
-        if self.reference is None:
-            self.reference = mean
+        self.window_mean = sum(self.values[s] for s in range(step - window + 1, step + 1)) / window
+        if self.threshold is None or not self.window_mean < self.threshold:
             return None
-        if mean < self.ratio * self.reference:
-            event = RefreshEvent(after_step=step, phase=self.phase, block_mean=mean,
-                                 reference=self.reference)
-            self.events.append(event)
-            self.phase += 1
-            self.reference = None
-            return event
-        return None
+        event = RefreshEvent(after_step=step, phase=self.phase, window_mean=self.window_mean,
+                             threshold=self.threshold)
+        self.events.append(event)
+        self.phase += 1
+        self.phase_start = step + 1
+        return event
 
     @classmethod
-    def replay(cls, ratio: float, block: int, values: Mapping[int, float],
+    def replay(cls, rule: RefreshRule, values: Mapping[int, float],
                until: int) -> "RefreshController":
         """The controller after observing ``values`` at steps 1 .. ``until``."""
         missing = [s for s in range(1, until + 1) if s not in values]
         if missing:
             raise ValueError(f"cannot replay the refresh rule: no KL value for steps {missing[:5]}"
                              + (" ..." if len(missing) > 5 else ""))
-        controller = cls(ratio, block)
+        controller = cls(rule)
         for step in range(1, until + 1):
             controller.observe(step, values[step])
         return controller
@@ -132,9 +165,10 @@ class RefreshController:
         nan = float("nan")
         return {"opd_refresh/phase": float(self.phase),
                 "opd_refresh/refreshes": float(len(self.events)),
-                "opd_refresh/reference": nan if self.reference is None else self.reference,
                 "opd_refresh/threshold": nan if self.threshold is None else self.threshold,
-                "opd_refresh/block_fill": float(len(self._buffer))}
+                "opd_refresh/initial": nan if self.initial is None else self.initial,
+                "opd_refresh/window_mean": nan if self.window_mean is None else self.window_mean,
+                "opd_refresh/window_fill": float(max(self.window_fill, 0))}
 
 
 def anchor_is_complete(path: str) -> bool:
@@ -151,12 +185,12 @@ class RefreshDriver:
     from it) and ``load_opd_anchor(path)`` (rebuild the teacher from an existing directory).
     """
 
-    def __init__(self, ratio: float, block: int, output_dir: str,
+    def __init__(self, rule: RefreshRule, output_dir: str,
                  log: Callable[[str], None] = print, clock: Callable[[], float] = time.time):
-        self.ratio, self.block = float(ratio), int(block)
+        self.rule = rule
         self.dir = os.path.join(output_dir, STATE_DIR)
         self.state_path = os.path.join(self.dir, STATE_FILE)
-        self.controller = RefreshController(self.ratio, self.block)
+        self.controller = RefreshController(self.rule)
         self.pending: Optional[RefreshEvent] = None
         self.started = False
         self._refreshed_at: Optional[int] = None
@@ -166,7 +200,7 @@ class RefreshDriver:
     # ---------- state file ----------
 
     def _state(self) -> dict:
-        return {"ratio": self.ratio, "block": self.block, "statistic": "kl_k1_token_mean",
+        return {"rule": asdict(self.rule), "statistic": "kl_k1_token_mean",
                 "values": {str(k): v for k, v in sorted(self.controller.values.items())},
                 "events": [asdict(e) for e in self.controller.events]}
 
@@ -198,12 +232,12 @@ class RefreshDriver:
         if state is None:
             raise RuntimeError(f"resuming at step {step} needs {self.state_path} (the refresh "
                                "state of the run being resumed)")
-        if (float(state["ratio"]), int(state["block"])) != (self.ratio, self.block):
-            raise RuntimeError(f"refresh settings changed on resume: saved ratio "
-                               f"{state['ratio']}, block {state['block']}; now {self.ratio}, "
-                               f"{self.block}")
+        if state.get("rule") != asdict(self.rule):
+            saved = state.get("rule") or {k: state[k] for k in ("ratio", "block") if k in state}
+            raise RuntimeError(f"refresh settings changed on resume: saved {saved}; now "
+                               f"{asdict(self.rule)}")
         values = {int(k): float(v) for k, v in state["values"].items()}
-        self.controller = RefreshController.replay(self.ratio, self.block, values, step - 1)
+        self.controller = RefreshController.replay(self.rule, values, step - 1)
         saved = {int(e["after_step"]): e for e in state.get("events", [])}
         executed = None
         for event in self.controller.events:
@@ -247,24 +281,30 @@ class RefreshDriver:
         self.pending = None
         self._refreshed_at = step
         self._log(f"[opd_refresh] step {step}: anchor <- current model (refresh "
-                  f"{len(self.controller.events)}, block mean {event.block_mean:.5f} < "
-                  f"{self.ratio} x {event.reference:.5f}; {event.sync_seconds:.1f} s) -> {path}")
+                  f"{len(self.controller.events)}, {self.rule.window}-step mean "
+                  f"{event.window_mean:.5f} < {event.threshold:.5f}; {event.sync_seconds:.1f} s) "
+                  f"-> {path}")
         self.save()
 
     def after_step(self, step: int, old_log_probs, teacher_log_probs,
                    response_mask) -> Dict[str, float]:
         value = kl_k1_token_mean(old_log_probs, teacher_log_probs, response_mask)
-        reference = self.controller.reference
+        phase_start = self.controller.phase_start
         event = self.controller.observe(step, value)
+        if step == self.rule.window and self.controller.initial is not None:
+            self._log(f"[opd_refresh] step {step}: mean KL of steps 1-{step} "
+                      f"{self.controller.initial:.5f}; threshold {self.controller.threshold:.5f}")
         if event is not None:
             self.pending = event
-            self._log(f"[opd_refresh] step {step}: block mean {event.block_mean:.5f} < "
-                      f"{self.ratio} x {event.reference:.5f}; refresh at step {step + 1}")
+            self._log(f"[opd_refresh] step {step}: {self.rule.window}-step mean "
+                      f"{event.window_mean:.5f} < {event.threshold:.5f}; refresh at step "
+                      f"{step + 1}")
+            if event.phase > 0 and step - phase_start + 1 == self.rule.window:
+                self._log(f"[opd_refresh] warning: the first {self.rule.window} steps after the "
+                          f"refresh at step {phase_start} are already below the threshold; the "
+                          f"anchor moves every {self.rule.window} steps while this lasts")
         self.save()
         metrics = self.controller.metrics()
-        if event is not None:  # report the phase that just ended at its last step
-            metrics["opd_refresh/reference"] = reference
-            metrics["opd_refresh/threshold"] = self.ratio * reference
         metrics["opd_refresh/kl_k1"] = value
         metrics["opd_refresh/refreshed"] = float(self._refreshed_at == step)
         metrics["opd_refresh/scheduled"] = float(event is not None)
@@ -296,8 +336,7 @@ class RefreshTrainerMixin:
                 settings = OPDSettings.from_mapping(values)
                 if settings.refresh_teacher:
                     self._looprl_refresh = RefreshDriver(
-                        settings.refresh_ratio, settings.refresh_block,
-                        str(self.config.trainer.default_local_dir))
+                        settings.refresh_rule(), str(self.config.trainer.default_local_dir))
         return self._looprl_refresh
 
     def _opd_refresh_before_old_log_prob(self) -> Optional[RefreshDriver]:

@@ -514,12 +514,14 @@ def test_other_configs_have_plc_off(env):
                  "elpo_online_rkl_loopcd_1p4b_8gpu.yaml", "grpo_k2_loopcd_1p4b_8gpu.yaml",
                  "grpo_k2_online_loopcd_1p4b_8gpu.yaml",
                  "grpo_k2_loopcd_beta005_1p4b_8gpu.yaml",
-                 "grpo_k2_refresh_loopcd_1p4b_8gpu.yaml",
+                 "grpo_k2_refresh_kl003_loopcd_1p4b_8gpu.yaml",
+                 "grpo_k2_refresh_init07_loopcd_1p4b_8gpu.yaml",
                  "grpo_k2_sharpened_1p4b_8gpu.yaml",
                  "grpo_k2_w0_1p4b_8gpu.yaml",
                  "grpo_cliphigher_1p4b_8gpu.yaml",
                  "grpo_k2_loopcd_beta005_2p6b_8gpu.yaml",
-                 "grpo_k2_refresh_loopcd_2p6b_8gpu.yaml",
+                 "grpo_k2_refresh_kl003_loopcd_2p6b_8gpu.yaml",
+                 "grpo_k2_refresh_init07_loopcd_2p6b_8gpu.yaml",
                  "grpo_k2_sharpened_2p6b_8gpu.yaml"):
         assert not rcfg.plc_settings(rcfg.load_config(str(paths.config_file(name)))).enabled
 

@@ -725,24 +725,29 @@ run `tpw90n1q`（commit 8d700bc，`grpo_k2_loopcd_1p4b_8gpu.yaml` + `opd.kd_coef
 | 运行 | 1.4B | 2.6B | 方法键 |
 |---|---|---|---|
 | Ours，冻结锚 | `grpo_k2_loopcd_beta005_1p4b_8gpu.yaml` | `grpo_k2_loopcd_beta005_2p6b_8gpu.yaml` | — |
-| Ours，刷新锚（主方法） | `grpo_k2_refresh_loopcd_1p4b_8gpu.yaml` | `grpo_k2_refresh_loopcd_2p6b_8gpu.yaml` | `teacher: refresh`、`refresh_ratio: 0.7`、`refresh_block: 5` |
+| Ours，刷新锚（主方法），固定阈值 | `grpo_k2_refresh_kl003_loopcd_1p4b_8gpu.yaml` | `grpo_k2_refresh_kl003_loopcd_2p6b_8gpu.yaml` | `teacher: refresh`、`refresh_threshold: 0.03`、`refresh_window: 5` |
+| Ours，刷新锚（主方法），相对阈值 | `grpo_k2_refresh_init07_loopcd_1p4b_8gpu.yaml` | `grpo_k2_refresh_init07_loopcd_2p6b_8gpu.yaml` | `teacher: refresh`、`refresh_ratio: 0.7`、`refresh_window: 5` |
 | 冻结变尖老师 | `grpo_k2_sharpened_1p4b_8gpu.yaml` | `grpo_k2_sharpened_2p6b_8gpu.yaml` | `sharpen_only: true` |
 | 冻结 w = 0 | `grpo_k2_w0_1p4b_8gpu.yaml` | — | `omega: 0.0` |
 | GRPO + clip-higher | `grpo_cliphigher_1p4b_8gpu.yaml` | — | `clip_ratio_high: 0.28`（GRPO 配置） |
 
-- **刷新规则**（`code/looprl_method/refresh.py`）：每步在 rollout 上算 D = k1 均值（log P⁽⁴⁾_old − log π_T）；按阶段起点
-  每 5 步一块，阶段第一块是参照值；某块均值 < 0.7 × 参照值时，下一步开始前把 actor 当前权重写到
-  `<output>/opd_refresh/anchor_after_step_<t>`，再用它重建老师引擎。依据是冻结锚 `tpw90n1q` 的 KL 曲线：规则
-  首次在第 30 步后触发，预期 100 步内刷新 3 次（范围 1–4），见 `plan/method_story_refresh.md` 4.3。
-- **记录**：`<output>/opd_refresh/state.json`（每步的 D、每次刷新的步数、参照值、锚目录、同步耗时）；wandb 的
-  `opd_refresh/kl_k1`、`phase`、`refreshes`、`reference`、`threshold`、`refreshed`、`scheduled`。
+- **刷新规则**（`code/looprl_method/refresh.py`，用户 2026-12-03 改定）：每步在 rollout 上算 D = k1 均值
+  （log P⁽⁴⁾_old − log π_T），每步比较当前阶段最近 5 步 D 的平均与阈值 κ；低于 κ 时，下一步开始前把 actor 当前权重写到
+  `<output>/opd_refresh/anchor_after_step_<t>`，再用它重建老师引擎。κ 全程固定：固定阈值版是 0.03；相对阈值版是
+  0.7 × 前 5 步 D 的平均（1.4B 上 0.0304）。依据：在线锚的 KL（当前模型到自己的 LoopCD 分布，也就是每次刷新后的
+  起点）约 0.042，冻结锚 `tpw90n1q` 的平台约 0.021，0.03 在两者之间；两种阈值在 `tpw90n1q` 上都在第 27 步后首次
+  触发。见 `plan/method_story_refresh.md` 4.3。
+- **记录**：`<output>/opd_refresh/state.json`（规则、每步的 D、每次刷新的步数、窗口均值、阈值、锚目录、同步耗时）；
+  wandb 的 `opd_refresh/kl_k1`、`window_mean`、`window_fill`、`threshold`、`initial`、`phase`、`refreshes`、
+  `refreshed`、`scheduled`。
 - **续训**：driver 按 state.json 重放规则，加载最后一个锚；第 N 步的 checkpoint 恰好该刷新时，从恢复的权重重新刷新。
 - **变尖老师**依赖模型前向新加的 `extrap_contrast`，`LOOPRL_MODEL_DIR` 要用 `prepare_model` 重建。
 - 权重同步和老师重建只在 verl 0.9.1 训练环境里跑得到，CPU 测试覆盖规则、续训、锚目录写入和变尖老师公式
   （`tests/test_opd_refresh.py`）。
 
 ```bash
-python -m rltt_baseline.launch --config configs/grpo_k2_refresh_loopcd_1p4b_8gpu.yaml --dry-run
+python -m rltt_baseline.launch --config configs/grpo_k2_refresh_kl003_loopcd_1p4b_8gpu.yaml --dry-run
+python -m rltt_baseline.launch --config configs/grpo_k2_refresh_init07_loopcd_1p4b_8gpu.yaml --dry-run
 ```
 
 ### LoopCD 跨轮对比解码评测（只用于评测）

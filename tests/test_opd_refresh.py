@@ -1,5 +1,5 @@
 """Refreshed OPD anchor and sharpened teacher (CPU): the KL rule, its state and resume, the anchor
-directory, the sharpened-teacher formula and the settings (2026-12-02)."""
+directory, the sharpened-teacher formula and the settings (2026-12-02; rule 2026-12-03)."""
 
 import json
 import os
@@ -16,70 +16,101 @@ from looprl_method import opd
 from looprl_method import refresh as opd_refresh
 from rltt_baseline.ouro_rltt.rltt_per_loop import extrap_token_stats
 
-# 5-step block means of actor/opd/reverse_kl_k1 on the frozen-anchor run tpw90n1q (wandb, steps
-# 1-100; Record.md 2.2)
-TPW90N1Q_BLOCKS = [0.0434, 0.0435, 0.0401, 0.0366, 0.0318, 0.0283, 0.0268, 0.0261, 0.0247, 0.0240,
-                   0.0233, 0.0227, 0.0230, 0.0223, 0.0218, 0.0207, 0.0221, 0.0213, 0.0219, 0.0204]
+# actor/opd/reverse_kl_k1 of the frozen-anchor run tpw90n1q (wandb), steps 1-100 (Record.md 2.2)
+TPW90N1Q = [
+    0.04092, 0.04128, 0.04437, 0.04691, 0.04348, 0.04401, 0.04700, 0.04179, 0.04219, 0.04236,
+    0.03869, 0.04078, 0.04094, 0.04082, 0.03920, 0.03701, 0.03545, 0.03852, 0.03902, 0.03281,
+    0.03292, 0.03346, 0.03038, 0.03180, 0.03044, 0.02970, 0.02570, 0.02942, 0.02904, 0.02760,
+    0.02731, 0.02848, 0.02628, 0.02571, 0.02626, 0.02460, 0.02737, 0.02643, 0.02633, 0.02600,
+    0.02631, 0.02550, 0.02395, 0.02569, 0.02216, 0.02492, 0.02507, 0.02224, 0.02447, 0.02339,
+    0.02407, 0.02372, 0.02299, 0.02332, 0.02256, 0.02447, 0.02238, 0.02255, 0.02149, 0.02279,
+    0.02240, 0.02294, 0.02364, 0.02355, 0.02225, 0.02301, 0.02185, 0.02173, 0.02214, 0.02289,
+    0.02239, 0.02232, 0.02111, 0.02102, 0.02214, 0.02026, 0.02138, 0.02013, 0.02060, 0.02133,
+    0.02180, 0.02113, 0.02312, 0.02273, 0.02163, 0.02199, 0.02132, 0.02116, 0.02068, 0.02120,
+    0.02181, 0.02173, 0.02012, 0.02315, 0.02256, 0.02032, 0.02062, 0.02050, 0.02044, 0.02035,
+]
+KL = dict(enumerate(TPW90N1Q, 1))
+FIXED = opd_refresh.RefreshRule(window=5, threshold=0.03)   # the kl003 configs
+RATIO = opd_refresh.RefreshRule(window=5, ratio=0.7)        # the init07 configs
+# the online-anchor run's KL (the current model to its own LoopCD policy) stays near 0.042: where a
+# phase starts after a refresh
+POST_REFRESH = 0.042
 
 
-def _steps(blocks, block=5):
-    return {i * block + j + 1: v for i, v in enumerate(blocks) for j in range(block)}
+def _first_refresh(rule, values=KL):
+    ctl = opd_refresh.RefreshController(rule)
+    for step in sorted(values):
+        event = ctl.observe(step, values[step])
+        if event is not None:
+            return ctl, event
+    return ctl, None
+
+
+def _mean(a, b):
+    return sum(KL[s] for s in range(a, b + 1)) / (b - a + 1)
 
 
 # ---------- the rule ----------
 
-def test_rule_on_the_frozen_anchor_run_first_fires_after_step_30():
-    ctl = opd_refresh.RefreshController(0.7, 5)
-    events = [e for s, v in sorted(_steps(TPW90N1Q_BLOCKS[:6]).items())
-              if (e := ctl.observe(s, v)) is not None]
-    assert [e.after_step for e in events] == [30]
-    assert events[0].reference == pytest.approx(0.0434)
-    assert events[0].block_mean == pytest.approx(0.0283)
-    assert ctl.phase == 1 and ctl.reference is None
-    # c = 0.6 and c = 0.65 sit on a block (0.0260 vs 0.0261, 0.0282 vs 0.0283): later refreshes
-    for ratio, first in ((0.65, 35), (0.6, 45)):
-        ctl = opd_refresh.RefreshController(ratio, 5)
-        hits = [s for s, v in sorted(_steps(TPW90N1Q_BLOCKS).items()) if ctl.observe(s, v)]
-        assert hits[0] == first
-    # ELGO's absolute 0.02 is never reached by the frozen-anchor run
-    assert min(TPW90N1Q_BLOCKS) > 0.02
+def test_both_thresholds_first_fire_after_step_27_on_the_frozen_anchor_run():
+    ctl, event = _first_refresh(FIXED)
+    assert event.after_step == 27 and event.phase == 0 and event.threshold == 0.03
+    assert event.window_mean == pytest.approx(_mean(23, 27))  # 0.0296
+    ctl, event = _first_refresh(RATIO)
+    assert ctl.initial == pytest.approx(_mean(1, 5))  # 0.0434
+    assert event.after_step == 27 and event.threshold == pytest.approx(0.7 * _mean(1, 5))  # 0.0304
+    assert ctl.phase == 1 and ctl.phase_start == 28 and ctl.window_fill == 0
+    # other thresholds on the same run: the timing moves smoothly with kappa
+    for kappa, first in ((0.025, 45), (0.022, 74), (0.02, None)):  # ELGO's 0.02: never
+        event = _first_refresh(opd_refresh.RefreshRule(5, threshold=kappa))[1]
+        assert (event and event.after_step) == first, kappa
+    for ratio, first in ((0.75, 24), (0.65, 31), (0.6, 43)):
+        assert _first_refresh(opd_refresh.RefreshRule(5, ratio=ratio))[1].after_step == first
 
 
-def test_reference_is_the_first_block_of_each_phase():
-    ctl = opd_refresh.RefreshController(0.5, 2)
-    seq = [1.0, 1.0,   # phase 0 reference 1.0
-           0.6, 0.6,   # 0.6 >= 0.5: no
-           0.4, 0.4,   # 0.4 < 0.5: refresh after step 6
-           2.0, 2.0,   # phase 1 reference 2.0 (jumps after a refresh)
-           0.9, 0.9]   # 0.9 < 1.0: refresh after step 10
-    hits = [s for s, v in enumerate(seq, 1) if ctl.observe(s, v)]
-    assert hits == [6, 10]
-    assert [e.reference for e in ctl.events] == [1.0, 2.0]
+def test_window_stays_inside_the_phase_and_the_threshold_stays_fixed():
+    ctl = opd_refresh.RefreshController(opd_refresh.RefreshRule(2, threshold=1.0))
+    seq = [2.0, 2.0, 0.9, 0.9,   # step 4: mean 0.9 < 1: refresh after step 4
+           0.1,                  # step 5: phase 1 has one step, no check (0.9, 0.1 would be 0.5)
+           3.0, 3.0, 0.5, 0.5]   # step 9: mean 0.5 < 1: refresh after step 9
+    assert [s for s, v in enumerate(seq, 1) if ctl.observe(s, v)] == [4, 9]
     assert [e.phase for e in ctl.events] == [0, 1]
+    # ratio: kappa = 0.5 x the first window's mean (1.0), kept after a refresh raises the KL
+    ctl = opd_refresh.RefreshController(opd_refresh.RefreshRule(2, ratio=0.5))
+    seq = [1.0, 1.0, 0.6, 0.6, 0.4, 0.4,   # step 6: mean 0.4 < 0.5
+           2.0, 2.0, 0.45, 0.45]           # step 10: 0.45 < 0.5 (not 0.5 x the new level 2.0)
+    assert [s for s, v in enumerate(seq, 1) if ctl.observe(s, v)] == [6, 10]
+    assert [e.threshold for e in ctl.events] == [0.5, 0.5]
     m = ctl.metrics()
-    assert m["opd_refresh/phase"] == 2 and m["opd_refresh/refreshes"] == 2
-    assert m["opd_refresh/reference"] != m["opd_refresh/reference"]  # nan: new phase
+    assert (m["opd_refresh/phase"], m["opd_refresh/refreshes"]) == (2, 2)
+    assert (m["opd_refresh/threshold"], m["opd_refresh/initial"]) == (0.5, 1.0)
+    assert m["opd_refresh/window_mean"] == 0.45 and m["opd_refresh/window_fill"] == 0
 
 
 def test_rule_refusals_and_replay():
-    with pytest.raises(ValueError, match="ratio"):
-        opd_refresh.RefreshController(1.0, 5)
-    with pytest.raises(ValueError, match="block"):
-        opd_refresh.RefreshController(0.7, 0)
-    ctl = opd_refresh.RefreshController(0.7, 5)
+    for kwargs, match in (({"window": 0, "threshold": 0.03}, "window"),
+                          ({"window": 5}, "exactly one"),
+                          ({"window": 5, "threshold": 0.03, "ratio": 0.7}, "exactly one"),
+                          ({"window": 5, "threshold": 0.0}, "threshold"),
+                          ({"window": 5, "threshold": float("inf")}, "threshold"),
+                          ({"window": 5, "ratio": 1.0}, "ratio")):
+        with pytest.raises(ValueError, match=match):
+            opd_refresh.RefreshRule(**kwargs)
+    ctl = opd_refresh.RefreshController(FIXED)
     ctl.observe(1, 0.1)
     with pytest.raises(ValueError, match="consecutive"):
         ctl.observe(3, 0.1)
     with pytest.raises(ValueError, match="finite"):
         ctl.observe(2, float("nan"))
-    values = _steps(TPW90N1Q_BLOCKS)
-    replayed = opd_refresh.RefreshController.replay(0.7, 5, values, 100)
-    live = opd_refresh.RefreshController(0.7, 5)
-    for s in range(1, 101):
+    values = {**{s: KL[s] for s in range(1, 28)}, **{s: POST_REFRESH for s in range(28, 41)}}
+    replayed = opd_refresh.RefreshController.replay(RATIO, values, 40)
+    live = opd_refresh.RefreshController(RATIO)
+    for s in range(1, 41):
         live.observe(s, values[s])
-    assert [e.after_step for e in replayed.events] == [e.after_step for e in live.events] == [30]
+    assert [e.after_step for e in replayed.events] == [e.after_step for e in live.events] == [27]
+    assert replayed.threshold == live.threshold
     with pytest.raises(ValueError, match="no KL value"):
-        opd_refresh.RefreshController.replay(0.7, 5, {1: 0.1}, 3)
+        opd_refresh.RefreshController.replay(FIXED, {1: 0.1}, 3)
 
 
 def test_kl_k1_token_mean_uses_the_response_tokens_only():
@@ -124,65 +155,98 @@ def _run(driver, wg, values, first=1):
     return metrics
 
 
-def test_driver_refreshes_at_the_step_after_the_block(tmp_path):
+def _refresh_run(steps=35):
+    """tpw90n1q up to the first refresh (after step 27), then the post-refresh level."""
+    return TPW90N1Q[:27] + [POST_REFRESH] * (steps - 27)
+
+
+def _driver(out, rule=FIXED, **kwargs):
+    return opd_refresh.RefreshDriver(rule, out, log=kwargs.pop("log", lambda s: None), **kwargs)
+
+
+def test_driver_refreshes_at_the_step_after_the_window(tmp_path):
     wg, out = FakeWorkers(), str(tmp_path)
-    driver = opd_refresh.RefreshDriver(0.7, 5, out, log=lambda s: None)
-    values = [v for v in _steps(TPW90N1Q_BLOCKS[:8]).values()]
-    metrics = _run(driver, wg, values)
-    path = os.path.join(out, "opd_refresh", "anchor_after_step_30")
-    assert wg.calls == [("refresh", path)]
-    assert metrics[30]["opd_refresh/scheduled"] == 1 and metrics[30]["opd_refresh/refreshed"] == 0
-    assert metrics[31]["opd_refresh/refreshed"] == 1 and metrics[31]["opd_refresh/phase"] == 1
-    assert metrics[30]["opd_refresh/threshold"] == pytest.approx(0.7 * 0.0434)
-    assert metrics[1]["opd_refresh/kl_k1"] == pytest.approx(0.0434)
+    metrics = _run(_driver(out), wg, _refresh_run())
+    path = os.path.join(out, "opd_refresh", "anchor_after_step_27")
+    assert wg.calls == [("refresh", path)]  # 0.042 stays above 0.03: no second refresh
+    assert metrics[27]["opd_refresh/scheduled"] == 1 and metrics[27]["opd_refresh/refreshed"] == 0
+    assert metrics[27]["opd_refresh/threshold"] == 0.03
+    assert metrics[27]["opd_refresh/window_mean"] == pytest.approx(_mean(23, 27))
+    assert metrics[28]["opd_refresh/refreshed"] == 1 and metrics[28]["opd_refresh/phase"] == 1
+    assert metrics[28]["opd_refresh/window_fill"] == 1
+    assert metrics[28]["opd_refresh/window_mean"] != metrics[28]["opd_refresh/window_mean"]  # nan
+    assert metrics[32]["opd_refresh/window_mean"] == pytest.approx(POST_REFRESH)
+    assert metrics[1]["opd_refresh/kl_k1"] == pytest.approx(KL[1])
     state = json.loads((tmp_path / "opd_refresh" / "state.json").read_text())
-    assert state["ratio"] == 0.7 and state["block"] == 5 and len(state["values"]) == 40
-    assert state["events"][0]["after_step"] == 30
-    assert state["events"][0]["executed_at_step"] == 31
+    assert state["rule"] == {"window": 5, "threshold": 0.03, "ratio": None}
+    assert len(state["values"]) == 35
+    assert state["events"][0]["after_step"] == 27
+    assert state["events"][0]["executed_at_step"] == 28
     assert state["events"][0]["anchor_dir"] == path
 
 
+def test_driver_ratio_rule_sets_the_threshold_at_step_5(tmp_path):
+    logs = []
+    metrics = _run(_driver(str(tmp_path), RATIO, log=logs.append), FakeWorkers(), _refresh_run())
+    assert metrics[4]["opd_refresh/threshold"] != metrics[4]["opd_refresh/threshold"]  # nan
+    assert metrics[5]["opd_refresh/threshold"] == pytest.approx(0.7 * _mean(1, 5))
+    assert metrics[35]["opd_refresh/threshold"] == pytest.approx(0.7 * _mean(1, 5))
+    assert metrics[5]["opd_refresh/initial"] == pytest.approx(_mean(1, 5))
+    assert any("mean KL of steps 1-5" in line for line in logs)
+    assert metrics[28]["opd_refresh/refreshed"] == 1
+
+
+def test_driver_warns_when_a_phase_starts_below_the_threshold(tmp_path):
+    logs, wg = [], FakeWorkers()
+    _run(_driver(str(tmp_path), log=logs.append), wg, [0.02] * 10)
+    assert [c[1][-2:] for c in wg.calls] == ["_5"]  # after step 5; the second runs at step 11
+    warnings = [line for line in logs if "warning" in line]
+    assert len(warnings) == 1 and "every 5 steps" in warnings[0]
+
+
 def test_resume_loads_the_last_anchor_or_reexecutes_a_pending_refresh(tmp_path):
-    values = [v for v in _steps(TPW90N1Q_BLOCKS[:10]).values()]
     out = str(tmp_path)
-    _run(opd_refresh.RefreshDriver(0.7, 5, out, log=lambda s: None), FakeWorkers(), values)
-    path = os.path.join(out, "opd_refresh", "anchor_after_step_30")
-    # resumed at step 41: the refresh after step 30 was executed at step 31 -> load its anchor
+    _run(_driver(out), FakeWorkers(), _refresh_run(40))
+    path = os.path.join(out, "opd_refresh", "anchor_after_step_27")
+    # resumed at step 41: the refresh after step 27 was executed at step 28 -> load its anchor
     wg = FakeWorkers()
-    resumed = opd_refresh.RefreshDriver(0.7, 5, out, log=lambda s: None)
+    resumed = _driver(out)
     resumed.before_step(41, wg)
     assert wg.calls == [("load", path)]
     assert resumed.controller.phase == 1 and resumed.controller.last_step == 40
-    # resumed at step 31 (the checkpoint of step 30): the pending refresh runs from those weights
+    # resumed at step 28 (the checkpoint of step 27): the pending refresh runs from those weights
     wg = FakeWorkers()
-    resumed = opd_refresh.RefreshDriver(0.7, 5, out, log=lambda s: None)
-    resumed.before_step(31, wg)
+    _driver(out).before_step(28, wg)
     assert wg.calls == [("refresh", path)]
     # resumed before any refresh: nothing to load
     wg = FakeWorkers()
-    opd_refresh.RefreshDriver(0.7, 5, out, log=lambda s: None).before_step(21, wg)
+    _driver(out).before_step(21, wg)
     assert wg.calls == []
 
 
 def test_resume_refusals_and_fresh_start(tmp_path):
     out = str(tmp_path)
     with pytest.raises(RuntimeError, match="needs .*state.json"):
-        opd_refresh.RefreshDriver(0.7, 5, out, log=lambda s: None).before_step(7, FakeWorkers())
-    _run(opd_refresh.RefreshDriver(0.7, 5, out, log=lambda s: None), FakeWorkers(), [0.1] * 6)
+        _driver(out).before_step(7, FakeWorkers())
+    _run(_driver(out), FakeWorkers(), [0.1] * 6)
     with pytest.raises(RuntimeError, match="settings changed"):
-        opd_refresh.RefreshDriver(0.6, 5, out, log=lambda s: None).before_step(7, FakeWorkers())
+        _driver(out, RATIO).before_step(7, FakeWorkers())
+    # a state file of the earlier block rule (2026-12-02) is refused, not reinterpreted
+    state_path = tmp_path / "opd_refresh" / "state.json"
+    state_path.write_text(json.dumps({"ratio": 0.7, "block": 5, "values": {}, "events": []}))
+    with pytest.raises(RuntimeError, match="settings changed.*'block': 5"):
+        _driver(out).before_step(7, FakeWorkers())
     # a missing anchor directory of an executed refresh stops the resume
-    values = [v for v in _steps(TPW90N1Q_BLOCKS[:7]).values()]
-    _run(opd_refresh.RefreshDriver(0.7, 5, out, log=lambda s: None), FakeWorkers(), values)
-    os.remove(os.path.join(out, "opd_refresh", "anchor_after_step_30",
+    _run(_driver(out), FakeWorkers(), _refresh_run(32))
+    os.remove(os.path.join(out, "opd_refresh", "anchor_after_step_27",
                            opd_refresh.ANCHOR_COMPLETE))
     with pytest.raises(RuntimeError, match="missing or incomplete"):
-        opd_refresh.RefreshDriver(0.7, 5, out, log=lambda s: None).before_step(33, FakeWorkers())
+        _driver(out).before_step(33, FakeWorkers())
     # a fresh start in the same directory moves the old state aside
-    driver = opd_refresh.RefreshDriver(0.7, 5, out, log=lambda s: None, clock=lambda: 123)
+    driver = _driver(out, clock=lambda: 123)
     driver.before_step(1, FakeWorkers())
     assert (tmp_path / "opd_refresh" / "state.json.stale-123").exists()
-    assert json.loads((tmp_path / "opd_refresh" / "state.json").read_text())["values"] == {}
+    assert json.loads(state_path.read_text())["values"] == {}
 
 
 # ---------- the anchor directory ----------
@@ -264,12 +328,17 @@ def test_sharpened_teacher_is_the_last_loop_at_temperature_one_over_one_plus_w()
 # ---------- settings ----------
 
 def test_refresh_and_sharpened_settings():
-    s = opd.OPDSettings.from_mapping({"enabled": True, "estimator": "k2", "rl_coef": 1.0,
-                                      "kd_coef": 0.05, "teacher": "refresh"})
+    base = {"enabled": True, "estimator": "k2", "rl_coef": 1.0, "kd_coef": 0.05,
+            "teacher": "refresh"}
+    s = opd.OPDSettings.from_mapping({**base, "refresh_threshold": 0.03})
     assert s.refresh_teacher and not s.online_teacher and not s.actor_teacher_log_probs
-    assert (s.refresh_ratio, s.refresh_block) == (0.7, 5)
+    assert s.refresh_rule() == FIXED
     assert "extrap_contrast" not in s.teacher_model_kwargs()
-    assert "refreshed to the current model" in s.describe()
+    assert "refreshed to the current model when the latest 5-step mean of KL k1 < 0.03" in (
+        s.describe())
+    r = opd.OPDSettings.from_mapping({**base, "refresh_ratio": 0.7})
+    assert r.refresh_rule() == RATIO
+    assert "< 0.7 x the mean of steps 1-5" in r.describe()
     sharp = opd.OPDSettings.from_mapping({"enabled": True, "estimator": "k2", "rl_coef": 1.0,
                                           "sharpen_only": True})
     assert sharp.teacher_model_kwargs()["extrap_contrast"] is False
@@ -277,13 +346,19 @@ def test_refresh_and_sharpened_settings():
 
 
 @pytest.mark.parametrize("values,error,match", [
-    ({"teacher": "refresh", "estimator": "full"}, ValueError, "sampled-token"),
-    ({"teacher": "refresh", "omega": 0}, ValueError, "omega=0"),
-    ({"refresh_ratio": 1.0}, ValueError, "refresh_ratio"),
-    ({"refresh_ratio": 0}, ValueError, "refresh_ratio"),
-    ({"refresh_block": 0}, ValueError, "refresh_block"),
-    ({"refresh_block": 5.0}, TypeError, "integer"),
-    ({"refresh_ratio": "0.7"}, TypeError, "number"),
+    ({"teacher": "refresh", "estimator": "full", "refresh_threshold": 0.03}, ValueError,
+     "sampled-token"),
+    ({"teacher": "refresh", "omega": 0, "refresh_threshold": 0.03}, ValueError, "omega=0"),
+    ({"teacher": "refresh"}, ValueError, "exactly one"),
+    ({"teacher": "refresh", "refresh_threshold": 0.03, "refresh_ratio": 0.7}, ValueError,
+     "exactly one"),
+    ({"teacher": "refresh", "refresh_ratio": 1.0}, ValueError, "refresh_ratio"),
+    ({"teacher": "refresh", "refresh_threshold": 0}, ValueError, "refresh_threshold"),
+    ({"refresh_threshold": 0.03}, ValueError, "only apply"),
+    ({"teacher": "online", "refresh_ratio": 0.7}, ValueError, "only apply"),
+    ({"refresh_window": 0}, ValueError, "refresh_window"),
+    ({"refresh_window": 5.0}, TypeError, "integer"),
+    ({"refresh_threshold": "0.03"}, TypeError, "number"),
     ({"sharpen_only": 1}, TypeError, "bool"),
     ({"sharpen_only": True, "omega": 0}, ValueError, "omega=0"),
     ({"sharpen_only": True, "estimator": "full"}, ValueError, "sampled-token"),
@@ -314,19 +389,19 @@ def _trainer_config(tmp_path, method="opd", **opd_values):
 
 def test_trainer_hooks_refresh_and_report_metrics(tmp_path, capsys):
     wg = FakeWorkers()
-    trainer = _Trainer(_trainer_config(tmp_path, teacher="refresh"), wg)
+    trainer = _Trainer(_trainer_config(tmp_path, teacher="refresh", refresh_threshold=0.03), wg)
     outputs = {}
-    for step, value in sorted(_steps(TPW90N1Q_BLOCKS[:7]).items()):
+    for step, value in enumerate(_refresh_run(30), 1):
         trainer.global_steps = step
         refresh = trainer._opd_refresh_before_old_log_prob()
         old, teacher, mask = _batch(value)
         trainer._opd_refresh_after_old_log_prob(
             refresh, {"old_log_probs": old, "teacher_log_probs": teacher}, mask)
         outputs[step] = trainer._update_actor(None).meta_info["metrics"]
-    assert wg.calls == [("refresh", str(tmp_path / "opd_refresh" / "anchor_after_step_30"))]
-    assert outputs[31]["opd_refresh/refreshed"] == [1.0]
-    assert outputs[31]["actor/pg_loss"] == [0.1]
-    assert outputs[1]["opd_refresh/kl_k1"] == [pytest.approx(0.0434)]
+    assert wg.calls == [("refresh", str(tmp_path / "opd_refresh" / "anchor_after_step_27"))]
+    assert outputs[28]["opd_refresh/refreshed"] == [1.0]
+    assert outputs[28]["actor/pg_loss"] == [0.1]
+    assert outputs[1]["opd_refresh/kl_k1"] == [pytest.approx(KL[1])]
     assert "opd_refresh" in capsys.readouterr().out
 
 

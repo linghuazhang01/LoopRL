@@ -27,8 +27,10 @@ V, H, B, S, T = 11, 6, 2, 5, 4
 SAMPLED_SECTION = {"enabled": True, "omega": 0.5, "ref_loop": 1, "estimator": "sampled",
                    "divergence": "reverse"}
 # filled in by the launcher (pure OPD, frozen teacher); the refresh / sharpened-teacher keys
-# (2026-12-02) are present with their defaults in every resolved opd section
-EXTRA_DEFAULTS = {"refresh_ratio": 0.7, "refresh_block": 5, "sharpen_only": False}
+# (2026-12-02, refresh rule 2026-12-03) are present with their defaults in every resolved opd
+# section
+EXTRA_DEFAULTS = {"refresh_threshold": None, "refresh_ratio": None, "refresh_window": 5,
+                  "sharpen_only": False}
 COEF_DEFAULTS = {"rl_coef": 0.0, "kd_coef": 1.0, "teacher": "frozen", **EXTRA_DEFAULTS}
 
 
@@ -947,8 +949,12 @@ BETA005_CONFIG = paths.config_file("grpo_k2_loopcd_beta005_1p4b_8gpu.yaml")
 BETA005_SECTION = {**GRPO_K2_SECTION, "kd_coef": 0.05}
 # method keys each config adds to the frozen-anchor config (its derived opd section)
 FAMILY = {
-    "grpo_k2_refresh_loopcd_1p4b_8gpu.yaml": {"teacher": "refresh", "refresh_ratio": 0.7,
-                                              "refresh_block": 5},
+    "grpo_k2_refresh_kl003_loopcd_1p4b_8gpu.yaml": {"teacher": "refresh",
+                                                    "refresh_threshold": 0.03,
+                                                    "refresh_window": 5},
+    "grpo_k2_refresh_init07_loopcd_1p4b_8gpu.yaml": {"teacher": "refresh",
+                                                     "refresh_ratio": 0.7,
+                                                     "refresh_window": 5},
     "grpo_k2_sharpened_1p4b_8gpu.yaml": {"sharpen_only": True},
     "grpo_k2_w0_1p4b_8gpu.yaml": {"omega": 0.0},
 }
@@ -984,8 +990,8 @@ def test_family_configs_add_only_their_method_keys(env, name):
     assert rcfg.loss_agg_settings(cfg).mode == "seq-mean-token-mean"
 
 
-@pytest.mark.parametrize("stem", ["grpo_k2_loopcd_beta005", "grpo_k2_refresh_loopcd",
-                                  "grpo_k2_sharpened"])
+@pytest.mark.parametrize("stem", ["grpo_k2_loopcd_beta005", "grpo_k2_refresh_kl003_loopcd",
+                                  "grpo_k2_refresh_init07_loopcd", "grpo_k2_sharpened"])
 def test_family_2p6b_configs_differ_only_in_the_model(env, stem):
     small, large = _naming_free(f"{stem}_1p4b_8gpu.yaml"), _naming_free(f"{stem}_2p6b_8gpu.yaml")
     assert small.pop("model") == {"num_hidden_layers": 24}
@@ -994,12 +1000,16 @@ def test_family_2p6b_configs_differ_only_in_the_model(env, stem):
 
 
 @pytest.mark.parametrize("name,status,run_name", [
-    ("grpo_k2_refresh_loopcd_1p4b_8gpu.yaml", "opd teacher (refreshed anchor): ",
-     "grpo-k2-refresh-loopcd-w0.5-beta0.05-c0.7-1p4b"),
+    ("grpo_k2_refresh_kl003_loopcd_1p4b_8gpu.yaml", "opd teacher (refreshed anchor): ",
+     "grpo-k2-refresh-kl0.03-loopcd-w0.5-beta0.05-1p4b"),
+    ("grpo_k2_refresh_init07_loopcd_1p4b_8gpu.yaml", "opd teacher (refreshed anchor): ",
+     "grpo-k2-refresh-init0.7-loopcd-w0.5-beta0.05-1p4b"),
     ("grpo_k2_sharpened_1p4b_8gpu.yaml", "opd teacher: ", "grpo-k2-sharpened-w0.5-beta0.05-1p4b"),
     ("grpo_k2_w0_1p4b_8gpu.yaml", "opd teacher: ", "grpo-k2-base-w0-beta0.05-1p4b"),
-    ("grpo_k2_refresh_loopcd_2p6b_8gpu.yaml", "opd teacher (refreshed anchor): ",
-     "grpo-k2-refresh-loopcd-w0.5-beta0.05-c0.7-2p6b"),
+    ("grpo_k2_refresh_kl003_loopcd_2p6b_8gpu.yaml", "opd teacher (refreshed anchor): ",
+     "grpo-k2-refresh-kl0.03-loopcd-w0.5-beta0.05-2p6b"),
+    ("grpo_k2_refresh_init07_loopcd_2p6b_8gpu.yaml", "opd teacher (refreshed anchor): ",
+     "grpo-k2-refresh-init0.7-loopcd-w0.5-beta0.05-2p6b"),
 ])
 def test_family_dry_runs(env, capsys, monkeypatch, name, status, run_name):
     from rltt_baseline import launch

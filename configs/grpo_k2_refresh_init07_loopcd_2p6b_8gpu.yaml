@@ -1,17 +1,25 @@
-# Ours, REFRESHED anchor (the merged paper's main method): GRPO + k2 towards the LoopCD policy of an
-# anchor that is moved to the current model when the KL to the teacher stalls; w = 0.5, beta = 0.05,
-# on Ouro-2.6B-Thinking. Saved at the user's request (2026-12-02).
-# = grpo_k2_loopcd_beta005_2p6b_8gpu.yaml with opd.teacher refresh (refresh_ratio 0.7, refresh_block 5).
+# Ours, REFRESHED anchor (the merged paper's main method), threshold 0.7 x the first
+# 5 steps' KL: GRPO + k2 towards the LoopCD policy of an anchor that is moved to the current
+# model when the KL to the teacher stalls; w = 0.5, beta = 0.05, on Ouro-2.6B-Thinking.
+# Saved at the user's request (2026-12-02; rule revised 2026-12-03).
+# = grpo_k2_loopcd_beta005_2p6b_8gpu.yaml with opd.teacher refresh
+#   (refresh_ratio 0.7, refresh_window 5).
+# Its twin grpo_k2_refresh_kl003_loopcd_2p6b_8gpu.yaml differs only in the threshold
+#   (a fixed 0.03 instead) and the wandb naming.
 # The 2.6B comparison group (tests/test_rltt_baseline.py MATCHED_GROUPS).
 # Differs from its 1.4B copy only in the model (model.num_hidden_layers, wandb naming).
-# Refresh rule (looprl_method.refresh; user 2026-12-02, plan/method_story_refresh.md 4.3): D_t =
-#   token mean of k1 = log P^(4)_old - log pi_T on step t's rollouts; blocks of 5 steps from the start
-#   of each phase; the phase's first block is its reference; the first later block with mean < 0.7 x
-#   reference ends the phase, and at the next step the actor's weights are written to
-#   <output>/opd_refresh/anchor_after_step_<t> and the teacher engine is rebuilt from it. Same w = 0.5
-#   every phase (no cap). On the frozen-anchor run the rule first fires after step 30 (expected 3
-#   refreshes in 100 steps, range 1-4). State: <output>/opd_refresh/state.json (resume replays it).
-# Monitor per phase: opd_refresh/* (kl_k1, phase, refreshes, reference, threshold, refreshed),
+# Refresh rule (looprl_method.refresh; plan/method_story_refresh.md 4.3): D_t = token mean of
+#   k1 = log P^(4)_old - log pi_T on step t's rollouts; at every step the mean of D over the
+#   latest 5 steps of the current phase is compared with kappa = 0.7 x the mean of
+#   D over steps 1-5 (set at step 5, then fixed for the run);
+#   below it after step t, at step t + 1 the actor's weights are written to
+#   <output>/opd_refresh/anchor_after_step_<t> and the teacher engine is rebuilt from it; a phase
+#   lasts at least 5 steps. Same w = 0.5 every phase (no cap).
+#   The threshold follows the model's own initial KL to the frozen teacher; on the frozen-anchor
+#   run (1.4B) kappa = 0.0304, nearly the fixed 0.03, and it first fires after step 27.
+#   State: <output>/opd_refresh/state.json (resume replays it).
+# Monitor per phase: opd_refresh/* (kl_k1, window_mean, threshold, phase, refreshes, refreshed;
+#   the log warns if a phase's first 5 steps are already below the threshold),
 #   rltt/loop_4_entropy against GRPO, response length and clip ratio, loop_audit/kl/4_1/mean,
 #   reasoning/accuracy, and the k3 spikes (actor/opd/reverse_kl_k3).
 #
@@ -101,8 +109,8 @@ opd:
   rl_coef: 1.0                  # GRPO on the outcome advantages
   kd_coef: 0.05                 # beta (user 2026-12-02: the frozen-anchor run tpw90n1q's value)
   teacher: refresh              # anchor <- current model when the KL to the teacher stalls
-  refresh_ratio: 0.7            # c: refresh when a 5-step mean of KL k1 < 0.7 x the phase's first block
-  refresh_block: 5              # K: steps per block (plan/method_story_refresh.md 4.3)
+  refresh_ratio: 0.7            # kappa = 0.7 x the mean KL k1 of steps 1-5, then fixed
+  refresh_window: 5             # W: refresh when the latest 5-step mean < kappa (4.3)
 
 loss_agg:
   # GRPO's aggregation for both terms (user 2026-11-23): each response averaged over its own tokens,
@@ -114,9 +122,9 @@ wandb:
   mode: online                  # required (AGENTS.md); WANDB_API_KEY comes from env.local
   project: looprl-ouro            # one wandb project for every method and size
   entity: null
-  run_name: grpo-k2-refresh-loopcd-w0.5-beta0.05-c0.7-2p6b
+  run_name: grpo-k2-refresh-init0.7-loopcd-w0.5-beta0.05-2p6b
   tags: [grpo-k2, opd, loopcd-teacher, refresh-anchor, omega-0.5, beta-0.05,
-         refresh-c0.7, ouro-2.6b-thinking, deepmath-level6]
+         refresh-init0.7, ouro-2.6b-thinking, deepmath-level6]
   notes: null
   dir: ${args.output_dir}
 

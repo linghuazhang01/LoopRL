@@ -48,7 +48,8 @@ launcher 会强制检查 `AGENTS.md` 的规则 1、2、4（训练文件 SHA256 �
 | 1.4B：GRPO + k2（KDRL 形式，老师同 OPD，β = 0.01） | — | — | `grpo_k2_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B：GRPO + k2，实时老师（当前模型的 LoopCD 分布，stop-gradient，β = 0.05） | — | — | `grpo_k2_online_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B / 2.6B：合并论文 Ours，冻结锚（GRPO + k2，β = 0.05，w = 0.5；1.4B 即 run `tpw90n1q` 的设置） | — | — | `grpo_k2_loopcd_beta005_1p4b_8gpu.yaml` / `grpo_k2_loopcd_beta005_2p6b_8gpu.yaml`（方法段 `opd`） |
-| 1.4B / 2.6B：合并论文主方法，刷新锚（同上，`teacher: refresh`，c = 0.7，K = 5） | — | — | `grpo_k2_refresh_loopcd_1p4b_8gpu.yaml` / `grpo_k2_refresh_loopcd_2p6b_8gpu.yaml`（方法段 `opd`） |
+| 1.4B / 2.6B：合并论文主方法，刷新锚，固定阈值（同上，`teacher: refresh`，最近 5 步平均 KL < 0.03） | — | — | `grpo_k2_refresh_kl003_loopcd_1p4b_8gpu.yaml` / `grpo_k2_refresh_kl003_loopcd_2p6b_8gpu.yaml`（方法段 `opd`） |
+| 1.4B / 2.6B：合并论文主方法，刷新锚，相对阈值（同上，最近 5 步平均 KL < 0.7 × 前 5 步平均） | — | — | `grpo_k2_refresh_init07_loopcd_1p4b_8gpu.yaml` / `grpo_k2_refresh_init07_loopcd_2p6b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B / 2.6B：冻结变尖老师（老师 ∝ (P⁽⁴⁾_base)^1.5，没有 loop-1 项） | — | — | `grpo_k2_sharpened_1p4b_8gpu.yaml` / `grpo_k2_sharpened_2p6b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B：冻结 w = 0（老师是 base 自己的第 4 轮） | — | — | `grpo_k2_w0_1p4b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B：GRPO + clip-higher（`clip_ratio_high` 0.28） | `grpo_cliphigher_1p4b_8gpu.yaml` | — | — |
@@ -175,12 +176,16 @@ betas、weight decay、梯度裁剪、KL 系数、temperature、seed、vLLM 参�
     run `tpw90n1q`（`grpo_k2_loopcd_1p4b_8gpu.yaml` + 命令行 `opd.kd_coef=0.05`，commit 8d700bc）。
     `grpo_k2_loopcd_beta005_{1p4b,2p6b}_8gpu.yaml`（冻结锚）是基准；`tests/test_opd.py` 检查其余各份只多出
     自己的方法键，2.6B 与 1.4B 只差模型：
-    - `opd.teacher: refresh`（主方法，`grpo_k2_refresh_loopcd_*`）：锚先是冻结初始模型；driver
-      （`code/looprl_method/refresh.py`）每步在 rollout 上算 k1 均值 D，按阶段起点每 `opd.refresh_block`（5）步一块，
-      阶段第一块是参照值，之后某块均值 < `opd.refresh_ratio`（0.7）× 参照值就在下一步开始时刷新：actor worker
+    - `opd.teacher: refresh`（主方法；规则用户 2026-12-03 改定）：锚先是冻结初始模型；driver
+      （`code/looprl_method/refresh.py`）每步在 rollout 上算 k1 均值 D，每步比较**最近 `opd.refresh_window`（5）步
+      D 的平均**与阈值 κ（窗口只取当前阶段的步，所以每阶段至少 5 步）。κ 全程固定，两种给法二选一：
+      `opd.refresh_threshold`（固定 KL，`grpo_k2_refresh_kl003_*` 写 0.03）或 `opd.refresh_ratio`（κ = 比例 × 前 5 步
+      D 的平均，第 5 步定下，`grpo_k2_refresh_init07_*` 写 0.7；1.4B 上为 0.0304）。两份只差这一项和 wandb 命名
+      （`tests/test_opd.py`）；2.6B 的 0.03 是按 1.4B 的曲线定的。低于 κ 就在下一步开始时刷新：actor worker
       把当前权重写成模型目录 `<output>/opd_refresh/anchor_after_step_<t>`（`code/looprl_method/anchor.py`），再用它
       重建老师引擎（只换权重，config 仍是 `model.path` 的）。每阶段同一个 w，不设上限。状态逐步写入
-      `<output>/opd_refresh/state.json`，续训时重放规则并加载最后一个锚。wandb 多出 `opd_refresh/*`。
+      `<output>/opd_refresh/state.json`，续训时重放规则并加载最后一个锚（规则改了就拒绝续训，12-02 的分块规则的
+      状态文件也不能续）。wandb 多出 `opd_refresh/*`；某阶段前 5 步已低于 κ 时日志报警（锚会每 5 步移动一次）。
       只支持 `sampled` / `k2`；dry-run 的 `reference_policy` 以 `opd teacher (refreshed anchor)` 开头。
       每个锚目录约 5.7 GB（1.4B，float32）/ 10.6 GB（2.6B）。
     - `opd.sharpen_only: true`（冻结变尖老师，`grpo_k2_sharpened_*`）：老师 log_softmax((1 + w)·log P⁽⁴⁾_a)，
@@ -188,7 +193,8 @@ betas、weight decay、梯度裁剪、KL 系数、temperature、seed、vLLM 参�
       **`LOOPRL_MODEL_DIR` 要用 `prepare_model` 重建**。只支持 `sampled` / `k2`。
     - `opd.omega: 0.0`（`grpo_k2_w0_1p4b_8gpu.yaml`）：老师是 base 自己的第 4 轮（只有 KL 拉回初始模型）。
     - 默认值（`teacher: frozen`、`sharpen_only: false`）下 loss 逐位不变；dry-run 的 `opd` 段多出
-      `refresh_ratio`、`refresh_block`、`sharpen_only` 三个键。测试：`tests/test_opd_refresh.py`（规则、续训、
+      `refresh_threshold`、`refresh_ratio`（默认都是 null，只有 `teacher: refresh` 能设，且必须设其一）、
+      `refresh_window`、`sharpen_only` 四个键。测试：`tests/test_opd_refresh.py`（规则、续训、
       锚目录、变尖老师公式、trainer 钩子）。权重同步与引擎重建只能在训练环境验证。
 - 登记在 `MATCHED_GROUPS` 的 1.4B 组（合并论文的配置族另登记在 2.6B 组）；`_method_free_view` 把 `opd` 当作方法段。`opd` 与 `plc`、`extrap`
   不能同时打开，只用于 `trainer: rltt`。

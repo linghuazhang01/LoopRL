@@ -28,16 +28,17 @@ refreshed every step. The fixed point of distillation then moves with the studen
 argument of the ELPD draft predicts the contrast log P^(4) - log P^(r) to keep growing); this is
 the "refreshed teacher" ablation of the frozen teacher.
 
-``teacher: refresh`` (the merged paper's main method, user 2026-12-02) starts from the frozen
-teacher and moves its anchor in steps: the driver (``looprl_method.refresh``) measures the
-k1 mean D of KL(P^(4) || pi_T) on every step's rollouts and averages it over blocks of
-``refresh_block`` (K = 5) steps; the first block of a phase is the phase's reference D_ref, and the
-first later block whose mean is below ``refresh_ratio`` (c = 0.7) times D_ref ends the phase. At the
-start of the next step the actor's current weights are written to a model directory and the
-teacher engine is rebuilt from it (anchor <- theta), so the teacher becomes the current model's
-LoopCD distribution, frozen until the next refresh. Every phase uses the same w (no cap on the
+``teacher: refresh`` (the merged paper's main method, user 2026-12-02; rule revised 2026-12-03)
+starts from the frozen teacher and moves its anchor in steps: the driver
+(``looprl_method.refresh``) measures the k1 mean D of KL(P^(4) || pi_T) on every step's rollouts;
+when the mean of D over the latest ``refresh_window`` (W = 5) steps of the current phase falls below
+a threshold kappa, the actor's current weights are written to a model directory at the start of
+the next step and the teacher engine is rebuilt from it (anchor <- theta), so the teacher becomes
+the current model's LoopCD distribution, frozen until the next refresh. kappa is fixed for the run:
+``refresh_threshold`` (an absolute KL, e.g. 0.03) or ``refresh_ratio`` c (kappa = c * the mean D of
+the run's first W steps); exactly one of the two is set. Every phase uses the same w (no cap on the
 accumulated extrapolation, user decision). Sampled-token estimators only. Design and the
-calibration on the frozen-anchor run: ``plan/method_story_refresh.md`` 4.3.
+calibration: ``plan/method_story_refresh.md`` 4.3.
 
 ``sharpen_only: true`` (the "sharpened teacher" control) drops the reference loop:
 log pi_T = log_softmax((1 + w) log P^(4)_a / temperature), the anchor's last loop sharpened by the
@@ -117,8 +118,11 @@ class OPDSettings:
     kd_coef: float = 1.0  # beta: weight of the divergence term
     teacher: str = "frozen"  # frozen initial model | online: the current model (stop-gradient)
     #                          | refresh: anchor <- current model when the KL to it stalls
-    refresh_ratio: float = 0.7  # c: refresh when a block mean of D < c * the phase's first block
-    refresh_block: int = 5      # K: steps per block of D (teacher: refresh only)
+    # teacher: refresh only, exactly one of the two thresholds: refresh when the mean KL k1 of the
+    # latest refresh_window steps < refresh_threshold, or < refresh_ratio x the first window's mean
+    refresh_threshold: Optional[float] = None  # kappa: a fixed KL
+    refresh_ratio: Optional[float] = None      # c: kappa = c * mean D of steps 1 .. W
+    refresh_window: int = 5                    # W: steps in the mean compared with kappa
     sharpen_only: bool = False  # teacher log_softmax((1 + w) log P^(4)_a): no reference-loop term
 
     @classmethod
@@ -135,12 +139,14 @@ class OPDSettings:
         for name in ("estimator", "divergence", "teacher"):
             if not isinstance(merged[name], str):
                 raise TypeError(f"opd.{name} must be a string, got {merged[name]!r}")
-        for name in ("omega", "rl_coef", "kd_coef", "refresh_ratio"):
+        for name in ("omega", "rl_coef", "kd_coef", "refresh_threshold", "refresh_ratio"):
             value = merged[name]
+            if value is None and name.startswith("refresh_"):
+                continue
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 raise TypeError(f"opd.{name} must be a number, got {value!r}")
             merged[name] = float(value)
-        for name in ("ref_loop", "refresh_block"):
+        for name in ("ref_loop", "refresh_window"):
             value = merged[name]
             if isinstance(value, bool) or not isinstance(value, int):
                 raise TypeError(f"opd.{name} must be an integer, got {value!r}")
@@ -177,11 +183,18 @@ class OPDSettings:
             if self.omega == 0:
                 raise ValueError("opd.teacher=online with opd.omega=0 makes the teacher the "
                                  "student itself: the loss and its gradient are zero")
-        if not 0 < self.refresh_ratio < 1:
-            raise ValueError(f"opd.refresh_ratio must be in (0, 1), got {self.refresh_ratio!r}")
-        if self.refresh_block < 1:
-            raise ValueError(f"opd.refresh_block must be >= 1, got {self.refresh_block!r}")
+        if self.refresh_window < 1:
+            raise ValueError(f"opd.refresh_window must be >= 1, got {self.refresh_window!r}")
+        given = [n for n in ("refresh_threshold", "refresh_ratio") if getattr(self, n) is not None]
         if self.refresh_teacher:
+            if len(given) != 1:
+                raise ValueError("opd.teacher=refresh needs exactly one of opd.refresh_threshold "
+                                 "(a fixed KL, e.g. 0.03) and opd.refresh_ratio (x the mean KL of "
+                                 f"the first opd.refresh_window steps, e.g. 0.7); got {given}")
+            try:
+                self.refresh_rule()
+            except ValueError as err:
+                raise ValueError(f"opd.{given[0]}: {err}") from None
             if not self.sampled_teacher:
                 raise ValueError("opd.teacher=refresh is implemented for the sampled-token "
                                  f"estimators {SAMPLED_TOKEN_ESTIMATORS} (the refreshed anchor "
@@ -189,6 +202,9 @@ class OPDSettings:
             if self.omega == 0:
                 raise ValueError("opd.teacher=refresh with opd.omega=0: after a refresh the "
                                  "teacher is the student itself")
+        elif given:
+            raise ValueError(f"{', '.join('opd.' + n for n in given)} only apply to "
+                             f"opd.teacher=refresh (teacher is {self.teacher!r})")
         if self.sharpen_only:
             if self.omega == 0:
                 raise ValueError("opd.sharpen_only with opd.omega=0 is the plain anchor last "
@@ -206,6 +222,12 @@ class OPDSettings:
         """The teacher's anchor is refreshed to the current model by the KL-threshold rule
         (``looprl_method.refresh``); it starts as the frozen initial model."""
         return self.teacher == "refresh"
+
+    def refresh_rule(self):
+        """The ``looprl_method.refresh.RefreshRule`` of ``teacher: refresh``."""
+        from looprl_method.refresh import RefreshRule
+        return RefreshRule(window=self.refresh_window, threshold=self.refresh_threshold,
+                           ratio=self.refresh_ratio)
 
     @property
     def online_teacher(self) -> bool:
@@ -263,8 +285,8 @@ class OPDSettings:
         if self.online_teacher:
             source = "teacher: the current model, stop-gradient"
         elif self.refresh_teacher:
-            source = (f"teacher: anchor refreshed to the current model when a {self.refresh_block}"
-                      f"-step block mean of KL k1 < {self.refresh_ratio} x the phase's first block")
+            source = ("teacher: anchor refreshed to the current model when "
+                      + self.refresh_rule().describe())
         else:
             source = "teacher: frozen initial model"
         form = ("sharpened anchor last loop, no reference loop" if self.sharpen_only
