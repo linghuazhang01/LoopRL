@@ -3,7 +3,9 @@ directory, the sharpened-teacher formula and the settings (2026-12-02; rule 2026
 
 import json
 import os
+from dataclasses import FrozenInstanceError, dataclass, replace
 from types import SimpleNamespace
+from typing import Optional
 
 import pytest
 import torch
@@ -297,6 +299,82 @@ def test_write_model_dir_refuses_a_partial_or_foreign_state(tmp_path):
     assert opd_anchor.match_keys(
         {"model.layers.0._fsdp_wrapped_module.w": 1}, {"model.layers.0.w"}) == {
         "model.layers.0.w": 1}
+
+
+# ---------- the teacher engine's worker config (verl 0.9.1 frozen config fields) ----------
+
+@dataclass
+class _VerlConfig:
+    """Mimics verl 0.9.1 ``BaseConfig``: a field is frozen once set, unless listed as mutable."""
+
+    _mutable_fields = frozenset()
+
+    def __setattr__(self, name, value):
+        if name in self.__dict__ and name not in type(self)._mutable_fields:
+            raise FrozenInstanceError(f"Field '{name}' is frozen and cannot be modified")
+        super().__setattr__(name, value)
+
+
+@dataclass
+class _HFModelConfig(_VerlConfig):
+    _mutable_fields = frozenset({"model_type", "local_path", "hf_config_path"})
+    path: str = ""
+    model_type: str = "language_model"
+    local_path: Optional[str] = None
+    hf_config_path: Optional[str] = None
+
+    def __post_init__(self):
+        if self.hf_config_path is None:
+            self.hf_config_path = self.path
+        self.local_path = self.path  # verl: copy_to_local(self.path), unconditionally
+
+
+@dataclass
+class _EngineConfig(_VerlConfig):
+    _mutable_fields = frozenset({"forward_only", "param_offload"})
+    forward_only: bool = False
+    param_offload: bool = False
+    model_dtype: str = "fp32"
+
+
+@dataclass
+class _TrainingWorkerConfig(_VerlConfig):  # no mutable fields
+    model_type: Optional[str] = None
+    model_config: Optional[_HFModelConfig] = None
+    engine_config: Optional[_EngineConfig] = None
+    optimizer_config: Optional[dict] = None
+
+
+def _actor_config():
+    return _TrainingWorkerConfig(model_type="language_model",
+                                 model_config=_HFModelConfig(path="/models/base"),
+                                 engine_config=_EngineConfig(), optimizer_config={"lr": 1e-6})
+
+
+def test_anchor_worker_config_survives_frozen_fields_and_the_model_rebuild():
+    actor = _actor_config()
+    # the 2026-12-02 in-place edits fail on verl 0.9.1's frozen fields ...
+    with pytest.raises(FrozenInstanceError):
+        actor.engine_config.model_dtype = "float32"
+    with pytest.raises(FrozenInstanceError):
+        actor.optimizer_config = None
+    # ... and a refreshed anchor set through local_path alone is lost when OuroFSDPEngine.
+    # _build_module replaces the model config (HFModelConfig.__post_init__ runs again)
+    lost = replace(actor.model_config)
+    lost.local_path = "/out/opd_refresh/anchor_after_step_27"
+    assert replace(lost, model_type="language_model").local_path == "/models/base"
+
+    frozen = opd_anchor.anchor_worker_config(actor)
+    assert (frozen.engine_config.forward_only, frozen.engine_config.param_offload,
+            frozen.engine_config.model_dtype) == (True, True, "float32")
+    assert frozen.optimizer_config is None and frozen.model_config.local_path == "/models/base"
+    refreshed = opd_anchor.anchor_worker_config(actor, "/out/opd_refresh/anchor_after_step_27")
+    built = replace(refreshed.model_config, model_type="language_model")  # as _build_module does
+    assert built.local_path == "/out/opd_refresh/anchor_after_step_27"
+    assert built.hf_config_path == "/models/base"  # config / tokenizer resolution unchanged
+    # the actor's own config is untouched
+    assert actor.optimizer_config == {"lr": 1e-6} and actor.engine_config.model_dtype == "fp32"
+    assert actor.model_config.local_path == "/models/base"
 
 
 # ---------- the sharpened teacher ----------

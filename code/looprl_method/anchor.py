@@ -11,19 +11,47 @@ loads float32 anyway.
 
 The state dict keys must equal the source checkpoint's parameter names (read from the safetensors
 headers) up to a common wrapper prefix; anything else stops the run before the teacher changes.
+
+``anchor_worker_config`` builds the training-worker config of the teacher engine (the frozen anchor,
+or a refreshed one from such a directory).
 """
 
 import json
 import os
 import shutil
 import struct
-from typing import Dict, Iterable, Mapping, Set
+from copy import deepcopy
+from dataclasses import replace
+from typing import Dict, Iterable, Mapping, Optional, Set
 
 WEIGHT_SUFFIXES = (".safetensors", ".bin", ".pt", ".pth", ".ckpt")
 WEIGHT_INDEXES = ("model.safetensors.index.json", "pytorch_model.bin.index.json")
 ANCHOR_COMPLETE = "ANCHOR_COMPLETE.json"  # = opd_refresh.ANCHOR_COMPLETE
 WRAPPER_PREFIXES = ("_fsdp_wrapped_module.", "_checkpoint_wrapped_module.", "module.",
                     "_orig_mod.")
+
+
+def anchor_worker_config(config, weights_dir: Optional[str] = None):
+    """The actor's training-worker ``config`` turned into a forward-only, CPU-offloaded float32
+    engine (no optimiser); ``weights_dir`` (a refreshed anchor) replaces the weights only.
+
+    verl 0.9.1 configs are dataclasses whose fields are frozen once constructed, apart from each
+    class's ``_mutable_fields`` (``BaseConfig.__setattr__``): ``TrainingWorkerConfig`` has none and
+    ``FSDPEngineConfig.model_dtype`` is frozen, so every change goes through
+    ``dataclasses.replace``. The anchor's weights go into ``model_config.path``:
+    ``HFModelConfig.__post_init__`` sets ``local_path = copy_to_local(path)`` unconditionally and
+    runs again on every ``replace`` of the model config (``OuroFSDPEngine._build_module`` makes one
+    before the FSDP engine loads the weights from ``local_path``), so setting ``local_path`` alone
+    would load the initial model again.
+    The resolved ``hf_config_path`` / ``tokenizer_path`` (those of model.path) are kept, and the
+    anchor directory carries the same config.json and tokenizer files.
+    """
+    config = deepcopy(config)
+    engine = replace(config.engine_config, forward_only=True, model_dtype="float32",
+                     param_offload=True)
+    model = config.model_config if weights_dir is None else replace(config.model_config,
+                                                                     path=weights_dir)
+    return replace(config, engine_config=engine, model_config=model, optimizer_config=None)
 
 
 def safetensors_keys(path: str) -> Set[str]:

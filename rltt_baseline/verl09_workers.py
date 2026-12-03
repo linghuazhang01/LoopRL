@@ -1,5 +1,4 @@
 """LoopRL actor/ref/rollout composition using native verl 0.9 engine workers."""
-from copy import deepcopy
 from functools import partial
 
 from omegaconf import OmegaConf
@@ -83,16 +82,12 @@ class LoopRLActorRolloutRefWorker(ActorRolloutRefWorker):
 
         ``weights_dir`` (the refreshed OPD anchor) replaces only the weights: the model config
         (with its override_config), tokenizer and generation config stay those of model.path,
-        and the anchor directory carries the same config.json (``looprl_method.anchor``).
+        and the anchor directory carries the same config.json. The config is built with
+        ``dataclasses.replace`` (verl 0.9.1 config fields are frozen; ``looprl_method.anchor``).
         """
-        anchor_config = deepcopy(self.actor.config)
-        anchor_config.engine_config.forward_only = True
-        anchor_config.engine_config.model_dtype = "float32"
-        anchor_config.engine_config.param_offload = True
-        anchor_config.optimizer_config = None
-        if weights_dir is not None:
-            anchor_config.model_config.local_path = weights_dir  # a mutable HFModelConfig field
-        anchor = OuroTrainingWorker(anchor_config)
+        from looprl_method.anchor import anchor_worker_config
+
+        anchor = OuroTrainingWorker(anchor_worker_config(self.actor.config, weights_dir))
         anchor.reset()
         anchor.engine.looprl_settings = self.looprl_settings
         anchor.engine.looprl_opd_teacher = self.looprl_settings.get("method") == "opd"
