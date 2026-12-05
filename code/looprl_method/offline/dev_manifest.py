@@ -1,44 +1,54 @@
-"""Replay the training sampler (seed 42) and write the unseen-problem slices (E0c).
+"""Replay the 1.4B runs' training order (seed 42) and write the unseen-problem slices (E0c).
 
-Training draws 64 prompts per step from verl's ``create_rl_sampler`` (``data.seed`` = 42) over the
-dataset of ``create_rl_dataset`` (after verl's own filtering), with ``drop_last``. Batch b
-(1-based) of the first epoch is ``order[(b - 1) * 64 : b * 64]``; every 1.4B run used steps
-1-100, so batches 101-229 are unseen. This script rebuilds that order with verl's own functions
-and the run's resolved config, checks it against the runs' wandb ``prompt_length/mean`` (the mean
-prompt length of each step's batch), and writes the slices of the plan
+The four 1.4B runs (tpw90n1q, cf9pywf1, nlmcfdh5, kx15po3a) trained on the 14,684-problem file with
+verl's ``create_rl_sampler``: ``RandomSampler`` over the dataset with ``torch.Generator()``
+seeded by ``data.seed`` = 42, 64 prompts per step, ``drop_last``. Their wandb configs agree on
+every setting that decides the order (``WANDB_DATA_SETTINGS``). Checked on 2026-12-05 against
+the per-step wandb ``prompt_length/mean`` of all four runs: the batches of steps 1-100 are the
+**second** permutation that generator draws (``torch.randperm(14684)`` after one discarded
+permutation), 100 of 100 steps exact; the first permutation matches none. verl's trainer
+therefore iterates the sampler once before training. Batch b (1-based) is
+``order[(b - 1) * 64 : b * 64]`` with ``SKIP_PERMUTATIONS = 1``; steps 1-100 used batches 1-100,
+so batches 101-229 of that permutation were never trained on.
+
+This script rebuilds that order without verl, checks it again against wandb (the run fails if
+no history is given or any step differs), and writes the slices of the plan
 (``experiment_method/merged-loop-rl/02_experiment_plan.md``):
 
     seen 1-100 (ids only), health 131-165, c2extra 166-197, dev 198-229
 
 Problems of the unseen slices whose normalised text equals a seen problem's, or that overlap a
-test question (exact normalised match, or >= ``--containment`` of their word 8-grams found in
-the test questions), are excluded and listed in the manifest.
+test question (exact normalised match, or >= ``--containment`` of their word 8-grams found in the
+test questions), are excluded and listed in the manifest.
 
-    python -m looprl_method.offline.dev_manifest \\
-        --resolved <run output>/rltt_baseline_resolved.json \\
-        --wandb-run tpw90n1q --wandb-run cf9pywf1 \\
-        --test-questions <eval root>/base/data/questions.jsonl --out out/dev_manifest
+    python -m looprl_method.offline.dev_manifest --train-file <train.parquet> \\
+        --tokenizer $LOOPRL_MODEL_DIR --test-questions <questions.jsonl> --out out/dev_manifest
 
-``--wandb-run ID`` reads the run's ``prompt_length/mean`` history from the wandb API (entity and
-project from the resolved config's ``wandb`` section; ``WANDB_API_KEY`` from the environment or
-``env.local``, as the launcher). ``--wandb-history RUN=PATH`` reads a saved history instead (a
-JSON list of rows with ``_step`` and ``prompt_length/mean``).
+``--train-file`` must have the SHA256 and row count of AGENTS.md rule 1. Prompt ids are the
+training prompt's: the tokenizer's chat template (add_generation_prompt, no extra kwargs), then
+encode without special tokens (verl ``RLHFDataset``). The tokenizer is loaded with transformers;
+when that fails (an old transformers), from ``tokenizer.json`` and ``chat_template.jinja``
+directly; the manifest records which. ``--wandb-bundle`` (default:
+``prompt_length_history.json`` next to this file, saved from the wandb API on 2026-12-05)
+holds the four runs' per-step ``prompt_length/mean`` and data configs, so no wandb access is
+needed. ``--wandb-run ID`` reads them from the wandb API instead (``WANDB_API_KEY`` from the
+environment or ``env.local``); ``--wandb-history RUN=PATH`` reads a saved JSON list of rows with
+``_step`` and ``prompt_length/mean``; ``--wandb-config RUN=PATH`` (a saved run config) is
+checked against ``WANDB_DATA_SETTINGS``.
+``--out`` must not exist.
 
-``--resolved`` (preferred) is the run's own resolved config, which carries ``native_verl_config``
-(verl 0.9.1); ``--config`` instead runs ``rltt_baseline.launch --dry-run`` on that config with
-the current environment. Runs on the training machine (verl, the tokenizer of the model
-directory). ``--out`` must not exist.
-
-Each slice file ``<name>.jsonl`` has per problem: ``dataset_index`` (position in verl's
-dataset), ``extra_index`` (``extra_info.index``), ``batch``, ``problem`` (the user message
-without the training instruction suffix; ``rltt_baseline.eval_loopcd --problem-key problem``),
-``answer`` (``reward_model.ground_truth``), ``messages`` and ``prompt_ids`` (the training
-prompt's token ids: what the policy saw), ``problem_sha256``.
+Each slice file ``<name>.jsonl`` has per problem: ``dataset_index`` (position in the dataset
+after verl's overlong-prompt filter; equal to ``parquet_row`` when nothing is filtered),
+``parquet_row``, ``extra_index`` (``extra_info.index``), ``batch``, ``problem`` (the user message
+without the training instruction suffix; ``eval_loopcd`` / ``sample --prompt eval``),
+``answer`` (``reward_model.ground_truth``), ``messages``, ``prompt_ids`` (what the policy saw)
+and ``problem_sha256``.
 """
 
 import argparse
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -49,13 +59,31 @@ from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 INSTRUCTION_SUFFIX = "Please reason step by step, and put your final answer within \\boxed{}."
 DEFAULT_SLICES = (("seen", 1, 100), ("health", 131, 165), ("c2extra", 166, 197),
                   ("dev", 198, 229))
+# data settings of the four runs' wandb configs (identical in all four)
+WANDB_DATA_SETTINGS = {"seed": 42, "shuffle": True, "train_batch_size": 64,
+                       "gen_batch_size": None, "filter_overlong_prompts": True,
+                       "max_prompt_length": 2048, "apply_chat_template_kwargs": None,
+                       "sampler": None, "train_max_samples": -1}
+SKIP_PERMUTATIONS = 1  # verified against wandb on 2026-12-05 (module docstring)
+BUNDLE = Path(__file__).with_name("prompt_length_history.json")
 QUESTION_KEYS = ("problem", "question", "prompt")
 _LATEX_SPACING = re.compile(r"\\[,;:!]|\\left|\\right|\\displaystyle|\\quad|\\qquad|~")
 
 
 # ----------------------------------------------------------------- pure helpers (CPU-tested)
+def replay_order(n: int, seed: int = 42, skip: int = SKIP_PERMUTATIONS) -> List[int]:
+    """The sampler's permutation used for training: ``skip`` permutations discarded first."""
+    import torch
+
+    gen = torch.Generator()
+    gen.manual_seed(seed)
+    for _ in range(skip):
+        torch.randperm(n, generator=gen)
+    return torch.randperm(n, generator=gen).tolist()
+
+
 def batches(order: Sequence[int], batch_size: int) -> List[List[int]]:
-    """The first epoch's batches (drop_last)."""
+    """The epoch's batches (drop_last)."""
     n = len(order) // batch_size
     return [list(order[i * batch_size:(i + 1) * batch_size]) for i in range(n)]
 
@@ -133,6 +161,12 @@ def wandb_check(epoch: List[List[int]], prompt_len: Mapping[int, int],
             "mismatched": len(bad), "ok": bool(diffs) and not bad}
 
 
+def config_check(data_cfg: Mapping) -> List[str]:
+    """Differences between a run's wandb ``data`` config and ``WANDB_DATA_SETTINGS``."""
+    return [f"{k}: {data_cfg.get(k)!r} != {v!r}" for k, v in WANDB_DATA_SETTINGS.items()
+            if data_cfg.get(k) != v]
+
+
 def load_questions(spec: str) -> List[Tuple[str, str]]:
     """``PATH`` or ``PATH:KEY`` (jsonl or parquet); the key defaults to the first of
     problem / question / prompt present."""
@@ -143,8 +177,8 @@ def load_questions(spec: str) -> List[Tuple[str, str]]:
         k = key or next((c for c in QUESTION_KEYS if isinstance(row.get(c), str)), None)
         if k is None or not isinstance(row.get(k), str):
             raise KeyError(f"{path} row {i}: no question field (tried {key or QUESTION_KEYS})")
-        qid = str(row.get("id", row.get("unique_id", f"{Path(path).stem}:{i}")))
-        out.append((qid, row[k]))
+        qid = row.get("uid", row.get("id", row.get("unique_id", f"{Path(path).stem}:{i}")))
+        out.append((str(qid), row[k]))
     return out
 
 
@@ -157,136 +191,155 @@ def _read_rows(path: Path) -> List[dict]:
         return [json.loads(line) for line in fh if line.strip()]
 
 
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 24), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
 def sha256_json(obj) -> str:
     return hashlib.sha256(json.dumps(obj, sort_keys=True).encode()).hexdigest()
 
 
-# ----------------------------------------------------------------- training-machine part
-def resolved_config(args) -> Tuple[dict, str]:
-    if args.resolved:
-        data = json.loads(Path(args.resolved).read_text())
-        source = str(Path(args.resolved).resolve())
-    else:
-        cmd = [sys.executable, "-m", "rltt_baseline.launch", "--config", args.config,
-               "--dry-run", *args.overrides]
-        out = subprocess.run(cmd, capture_output=True, text=True, check=True).stdout
-        data = json.loads(out[out.index("{"):])
-        source = "dry-run: " + " ".join(cmd[1:])
-    native = data.get("native_verl_config")
-    if not native:
-        raise SystemExit("no native_verl_config (verl 0.9.1 path); give the run's resolved json")
-    return native, source, (data.get("config") or {}).get("wandb") or {}
+# ----------------------------------------------------------------- tokenizer and wandb
+class PromptTokenizer:
+    """The training prompt's token ids: chat template text, then encode without specials."""
+
+    def __init__(self, model_dir: str):
+        self.model_dir = Path(model_dir)
+        try:
+            from transformers import AutoTokenizer
+
+            self.tok = AutoTokenizer.from_pretrained(model_dir, trust_remote_code=True,
+                                                     local_files_only=True)
+            self.tok.apply_chat_template([{"role": "user", "content": "x"}], tokenize=False,
+                                         add_generation_prompt=True)
+            self.backend = "transformers"
+        except Exception as exc:  # old transformers: render the template directly
+            import jinja2
+            from tokenizers import Tokenizer
+
+            self.fallback_reason = f"{type(exc).__name__}: {exc}"[:300]
+            self.raw = Tokenizer.from_file(str(self.model_dir / "tokenizer.json"))
+            self.template = jinja2.Environment(trim_blocks=True, lstrip_blocks=True).from_string(
+                self._template_text())
+            self.backend = "tokenizers+jinja2"
+
+    def _template_text(self) -> str:
+        path = self.model_dir / "chat_template.jinja"
+        if path.is_file():
+            return path.read_text()
+        return json.loads((self.model_dir / "tokenizer_config.json").read_text())["chat_template"]
+
+    def __call__(self, messages) -> List[int]:
+        if self.backend == "transformers":
+            text = self.tok.apply_chat_template(messages, add_generation_prompt=True,
+                                                tokenize=False)
+            return list(self.tok.encode(text, add_special_tokens=False))
+        text = self.template.render(messages=messages, add_generation_prompt=True)
+        return self.raw.encode(text, add_special_tokens=False).ids
+
+    def files_sha256(self) -> Dict[str, str]:
+        return {n: sha256_file(self.model_dir / n)
+                for n in ("tokenizer.json", "tokenizer_config.json", "chat_template.jinja")
+                if (self.model_dir / n).is_file()}
 
 
-def wandb_history(run_id: str, wandb_cfg: Mapping) -> List[dict]:
-    """``_step`` and ``prompt_length/mean`` of a run, from the wandb API."""
-    import os
-
-    import wandb
-
+def load_env() -> None:
     from rltt_baseline.config import env_file_path, load_env_file
     from rltt_baseline.paths import SRC_DIR
 
     load_env_file(env_file_path(os.environ, SRC_DIR), os.environ)  # existing variables win
-    project, entity = wandb_cfg.get("project") or "looprl-ouro", wandb_cfg.get("entity")
-    path = f"{entity}/{project}/{run_id}" if entity else f"{project}/{run_id}"
-    run = wandb.Api().run(path)
+
+
+def wandb_run(run_id: str, entity: Optional[str], project: str):
+    import wandb
+
+    load_env()
+    api = wandb.Api(timeout=300)
+    return api.run(f"{entity or api.default_entity}/{project}/{run_id}")
+
+
+def wandb_history(run) -> List[dict]:
     return [dict(r) for r in run.scan_history(keys=["_step", "prompt_length/mean"])]
 
 
-def build_order(native: dict):
-    """verl's dataset, the sampler's first-epoch order (two ways) and the tokenizer."""
-    from omegaconf import OmegaConf
-    from verl.trainer.ppo.utils import create_rl_dataset, create_rl_sampler
-    from verl.utils.config import omega_conf_to_dataclass
-
-    cfg = OmegaConf.create(native)
-    model = omega_conf_to_dataclass(cfg.actor_rollout_ref.model)
-    train = create_rl_dataset(cfg.data.train_files, cfg.data, model.tokenizer, model.processor,
-                              is_train=True, max_samples=cfg.data.get("train_max_samples", -1))
-    batch_size = int(cfg.data.get("gen_batch_size", cfg.data.train_batch_size))
-    by_sampler = [int(i) for i in iter(create_rl_sampler(cfg.data, train))]
-    try:  # the trainer's StatefulDataLoader over the same kind of sampler (order only)
-        from torchdata.stateful_dataloader import StatefulDataLoader
-
-        loader = StatefulDataLoader(list(range(len(train))), batch_size=batch_size,
-                                    sampler=create_rl_sampler(cfg.data, train), drop_last=True,
-                                    num_workers=0, collate_fn=list)
-        by_loader = [int(i) for batch in loader for i in batch]
-    except ImportError:
-        by_loader = None
-    return cfg, model.tokenizer, train, batch_size, by_sampler, by_loader
-
-
-def row_of(train, idx: int) -> dict:
-    frame = getattr(train, "dataframe", None)
-    if frame is None:
-        raise AttributeError("verl dataset has no .dataframe; adapt row_of to this verl version")
-    return frame[int(idx)]
-
-
-def prompt_ids(tokenizer, messages, template_kwargs) -> List[int]:
-    """verl RLHFDataset's tokenisation: chat template (text), then encode without specials."""
-    text = tokenizer.apply_chat_template(messages, add_generation_prompt=True, tokenize=False,
-                                         **template_kwargs)
-    return tokenizer.encode(text, add_special_tokens=False)
-
-
+# ----------------------------------------------------------------- main
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    src = parser.add_mutually_exclusive_group(required=True)
-    src.add_argument("--resolved", help="<run output>/rltt_baseline_resolved.json")
-    src.add_argument("--config", help="configs/*.yaml (runs the launcher's dry-run)")
+    parser.add_argument("--train-file", type=Path, required=True)
+    parser.add_argument("--tokenizer", required=True, help="model dir with the training tokenizer")
     parser.add_argument("--wandb-run", action="append", default=[], metavar="ID",
-                        help="wandb run id; history read from the wandb API (repeatable)")
-    parser.add_argument("--wandb-history", action="append", default=[], metavar="RUN=PATH",
-                        help="saved list of rows with _step and prompt_length/mean (repeatable)")
+                        help="wandb run id: history and config from the wandb API (repeatable)")
+    parser.add_argument("--wandb-entity", default=os.environ.get("WANDB_ENTITY"))
+    parser.add_argument("--wandb-project", default="looprl-ouro")
+    parser.add_argument("--wandb-bundle", type=Path, default=BUNDLE,
+                        help="saved histories and data configs ('none' to skip)")
+    parser.add_argument("--wandb-history", action="append", default=[], metavar="RUN=PATH")
+    parser.add_argument("--wandb-config", action="append", default=[], metavar="RUN=PATH")
     parser.add_argument("--test-questions", action="append", default=[], metavar="PATH[:KEY]")
     parser.add_argument("--containment", type=float, default=0.5)
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("overrides", nargs="*", help="dot-list overrides for --config")
     args = parser.parse_args(argv)
     if args.out.exists():
         raise SystemExit(f"{args.out} exists; refusing to overwrite")
 
-    native, source, wandb_cfg = resolved_config(args)
-    cfg, tok, train, batch_size, order, order_loader = build_order(native)
-    epoch = batches(order, batch_size)
-    template_kwargs = dict(cfg.data.get("apply_chat_template_kwargs") or {})
+    from rltt_baseline.config import REQUIRED_TRAIN_ROWS, REQUIRED_TRAIN_SHA256
 
-    cache: Dict[int, dict] = {}
+    train_sha = sha256_file(args.train_file)
+    rows = _read_rows(args.train_file)
+    if train_sha != REQUIRED_TRAIN_SHA256 or len(rows) != REQUIRED_TRAIN_ROWS:
+        raise SystemExit(f"{args.train_file}: SHA256 {train_sha} / {len(rows)} rows, AGENTS.md "
+                         f"rule 1 requires {REQUIRED_TRAIN_SHA256} / {REQUIRED_TRAIN_ROWS}")
+    tok = PromptTokenizer(args.tokenizer)
+    s = WANDB_DATA_SETTINGS
+    ids_all = [tok([dict(m) for m in r["prompt"]]) for r in rows]
+    kept = [i for i, ids in enumerate(ids_all)
+            if not s["filter_overlong_prompts"] or len(ids) <= s["max_prompt_length"]]
+    order = replay_order(len(kept), s["seed"], SKIP_PERMUTATIONS)
+    epoch = batches(order, s["train_batch_size"])
 
     def info(idx: int) -> dict:
-        if idx not in cache:
-            row = row_of(train, idx)
-            messages = [dict(m) for m in row["prompt"]]
-            problem, stripped = strip_instruction(messages[-1]["content"])
-            ids = prompt_ids(tok, messages, template_kwargs)
-            cache[idx] = {"dataset_index": idx,
-                          "extra_index": (row.get("extra_info") or {}).get("index"),
-                          "problem": problem, "instruction_stripped": stripped,
-                          "answer": (row.get("reward_model") or {}).get("ground_truth"),
-                          "messages": messages, "prompt_ids": ids,
-                          "problem_sha256": text_hash(problem)}
-        return cache[idx]
+        row = rows[kept[idx]]
+        messages = [dict(m) for m in row["prompt"]]
+        problem, stripped = strip_instruction(messages[-1]["content"])
+        return {"dataset_index": idx, "parquet_row": kept[idx],
+                "extra_index": (row.get("extra_info") or {}).get("index"),
+                "problem": problem, "instruction_stripped": stripped,
+                "answer": (row.get("reward_model") or {}).get("ground_truth"),
+                "messages": messages, "prompt_ids": ids_all[kept[idx]],
+                "problem_sha256": text_hash(problem)}
 
-    slices = {name: slice_batches(epoch, a, b) for name, a, b in DEFAULT_SLICES}
-    seen_hashes = {info(i)["problem_sha256"] for _, i in slices["seen"]}
-    histories = {run: wandb_history(run, wandb_cfg) for run in args.wandb_run}
+    histories, config_diffs = {}, {}
+    if str(args.wandb_bundle) != "none":
+        bundle = json.loads(Path(args.wandb_bundle).read_text())
+        for run_id, entry in bundle["runs"].items():
+            histories[run_id] = entry["history"]
+            config_diffs[run_id] = config_check(entry["data_config"])
+    for run_id in args.wandb_run:
+        run = wandb_run(run_id, args.wandb_entity, args.wandb_project)
+        histories[run_id] = wandb_history(run)
+        config_diffs[run_id] = config_check(run.config.get("data") or {})
     for spec in args.wandb_history:
-        run, _, path = spec.partition("=")
-        histories[run] = json.loads(Path(path).read_text())
-    lengths = {i: len(info(i)["prompt_ids"]) for b in epoch[:100] for i in b}
-    checks = {run: wandb_check(epoch, lengths, history) for run, history in histories.items()}
-    if not checks:
-        print("WARNING: no wandb history given; the replayed order is not checked", flush=True)
+        run_id, _, path = spec.partition("=")
+        histories[run_id] = json.loads(Path(path).read_text())
+    for spec in args.wandb_config:
+        run_id, _, path = spec.partition("=")
+        cfg = json.loads(Path(path).read_text())
+        config_diffs[run_id] = config_check(cfg.get("data", cfg))
+    lengths = {i: len(ids_all[kept[i]]) for b in epoch[:100] for i in b}
+    checks = {run: wandb_check(epoch, lengths, h) for run, h in histories.items()}
     tests = [q for spec in args.test_questions for q in load_questions(spec)]
     index = TestIndex(tests) if tests else None
 
+    slices = {name: slice_batches(epoch, a, b) for name, a, b in DEFAULT_SLICES}
+    seen_hashes = {info(i)["problem_sha256"] for _, i in slices["seen"]}
     args.out.mkdir(parents=True)
     report = {}
     for name, members in slices.items():
-        rows, excluded = [], []
+        out_rows, excluded = [], []
         for b, idx in members:
             item = info(idx)
             why = None
@@ -300,33 +353,36 @@ def main(argv=None) -> int:
                 continue
             row = {"batch": b, **item}
             if name == "seen":
-                row = {k: row[k] for k in ("batch", "dataset_index", "extra_index",
-                                           "problem_sha256")}
-            rows.append(row)
+                row = {k: row[k] for k in ("batch", "dataset_index", "parquet_row",
+                                           "extra_index", "problem_sha256")}
+            out_rows.append(row)
         path = args.out / f"{name}.jsonl"
         with open(path, "w") as fh:
-            for row in rows:
+            for row in out_rows:
                 fh.write(json.dumps(row, ensure_ascii=False) + "\n")
         first, last = next((a, b) for n, a, b in DEFAULT_SLICES if n == name)
-        report[name] = {"batches": [first, last], "problems": len(rows),
+        report[name] = {"batches": [first, last], "problems": len(out_rows),
                         "excluded": len(excluded), "excluded_items": excluded,
                         "instruction_not_stripped": sum(not r.get("instruction_stripped", True)
-                                                        for r in rows),
-                        "ids_sha256": sha256_json([r["dataset_index"] for r in rows]),
-                        "file_sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+                                                        for r in out_rows),
+                        "ids_sha256": sha256_json([r["dataset_index"] for r in out_rows]),
+                        "file_sha256": sha256_file(path)}
 
-    head = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout
-    files = cfg.data.train_files
-    train_files = [str(files)] if isinstance(files, str) else [str(f) for f in files]
+    head = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True,
+                          cwd=Path(__file__).resolve().parent).stdout.strip()
     manifest = {
-        "source": source, "code": head.strip(),
-        "train_files": train_files, "data_seed": cfg.data.get("seed"),
-        "dataset_len": len(train), "batch_size": batch_size, "batches_per_epoch": len(epoch),
-        "order_sha256": sha256_json(order),
-        "order_sampler_equals_dataloader": None if order_loader is None
-        else order_loader == order[: len(epoch) * batch_size],
-        "chat_template_kwargs": template_kwargs,
-        "wandb_checks": checks,
+        "code": head, "train_file": str(args.train_file), "train_sha256": train_sha,
+        "rows": len(rows), "dataset_len": len(kept), "filtered_overlong": len(rows) - len(kept),
+        "data_settings": s, "skip_permutations": SKIP_PERMUTATIONS,
+        "batches_per_epoch": len(epoch), "order_sha256": sha256_json(order),
+        "tokenizer": {"dir": str(args.tokenizer), "backend": tok.backend,
+                      "files_sha256": tok.files_sha256(),
+                      "fallback_reason": getattr(tok, "fallback_reason", None)},
+        "max_prompt_tokens": max(len(x) for x in ids_all),
+        "wandb_source": {"bundle": None if str(args.wandb_bundle) == "none"
+                         else str(args.wandb_bundle), "api_runs": args.wandb_run,
+                         "files": args.wandb_history},
+        "wandb_checks": checks, "wandb_config_diffs": config_diffs,
         "test_questions": {"files": args.test_questions, "count": len(tests),
                            "containment": args.containment, "ngram": 8},
         "slices": report,
@@ -336,9 +392,10 @@ def main(argv=None) -> int:
     print(json.dumps({n: {k: v for k, v in r.items() if k != "excluded_items"}
                       for n, r in report.items()}, indent=2))
     failed = [r for r, c in checks.items() if not c["ok"]]
-    if not checks or failed or manifest["order_sampler_equals_dataloader"] is False:
-        print(f"ORDER CHECK FAILED: wandb {failed}, "
-              f"sampler==dataloader {manifest['order_sampler_equals_dataloader']}", flush=True)
+    bad_cfg = {r: d for r, d in config_diffs.items() if d}
+    if not checks or failed or bad_cfg:
+        print(f"ORDER CHECK FAILED: no history given={not checks}, wandb mismatch {failed}, "
+              f"config differences {bad_cfg}", flush=True)
         return 1
     return 0
 

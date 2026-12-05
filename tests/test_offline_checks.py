@@ -309,3 +309,110 @@ def test_compare_refuses_unpaired_runs(tmp_path):
                            summary={"slice_sha256": "other", "problem_ids_sha256": "p"}), reps=10)
     with pytest.raises(ValueError):
         ce.compare(a, _run(tmp_path, "d", [[1, 1], [0, 0]]), reps=10)
+
+
+# ------------------------------------------------------------------------- order replay
+def test_replay_order_discards_one_permutation():
+    g = torch.Generator()
+    g.manual_seed(42)
+    first = torch.randperm(50, generator=g).tolist()
+    second = torch.randperm(50, generator=g).tolist()
+    assert dm.replay_order(50, 42, skip=0) == first
+    assert dm.replay_order(50, 42) == second
+    assert dm.SKIP_PERMUTATIONS == 1
+
+
+def test_bundled_wandb_histories_and_configs():
+    bundle = json.loads(dm.BUNDLE.read_text())
+    assert set(bundle["runs"]) == {"tpw90n1q", "cf9pywf1", "nlmcfdh5", "kx15po3a"}
+    steps = {r: len(e["history"]) for r, e in bundle["runs"].items()}
+    assert steps == {"tpw90n1q": 100, "cf9pywf1": 100, "nlmcfdh5": 98, "kx15po3a": 98}
+    for entry in bundle["runs"].values():
+        assert dm.config_check(entry["data_config"]) == []
+    # every run saw the same batches: identical per-step mean prompt length
+    ref = {r["_step"]: r["prompt_length/mean"] for r in bundle["runs"]["tpw90n1q"]["history"]}
+    for entry in bundle["runs"].values():
+        for r in entry["history"]:
+            assert r["prompt_length/mean"] == ref[r["_step"]]
+
+
+def test_config_check_reports_differences():
+    cfg = dict(dm.WANDB_DATA_SETTINGS, seed=7)
+    assert dm.config_check(cfg) == ["seed: 7 != 42"]
+
+
+# ------------------------------------------------------------------------- fetch_inputs
+def test_fetch_pins_are_well_formed(tmp_path):
+    from looprl_method.offline import fetch_inputs as fi
+
+    for spec in fi.CHECKPOINTS.values():
+        assert len(spec["revision"]) == 40 and len(spec["weights_sha256"]) == 64
+    assert {s["run_id"] for s in fi.CHECKPOINTS.values()} == {"tpw90n1q", "cf9pywf1"}
+    (tmp_path / "modeling_ouro.py").write_text("def forward(return_loop_hidden_states=False): ...")
+    assert fi.has_loop_hidden_states(tmp_path)
+    assert not fi.has_loop_hidden_states(tmp_path / "missing")
+
+
+# ------------------------------------------------------------------------- decide
+def _entry(ratio=0.2, lower=0.1, grad=0.5, tv=0.05, final_tv=0.05, final_pos=50.0, eos=0.001,
+           bucket_ratio=None):
+    b = {"ratio_var_delta_to_var_fb": ratio if bucket_ratio is None else bucket_ratio,
+         "grad_ratio_drift_to_static": grad, "mean_tv_rank_heavy": tv, "positions": 100.0}
+    return {"overall": {"ratio_var_delta_to_var_fb": ratio, "grad_ratio_drift_to_static": grad,
+                        "mean_tv_rank_heavy": tv, "mean_tv_rank": tv * 1.2,
+                        "mean_eos_abs_shift": eos, "positions": 1000.0},
+            "buckets": {"body": b, "mid_entropy": b,
+                        "final": {"mean_tv_rank_heavy": final_tv, "positions": final_pos}},
+            "ci95_over_prefixes": {"ratio_var_delta_to_var_fb": [lower, ratio * 1.5]}}
+
+
+def _summary(**ckpts):
+    noise = _entry(ratio=0.001, lower=0.0005, grad=0.01, tv=0.001)
+    return {"checkpoints": {"base@bf16": noise, **ckpts}}
+
+
+def test_decide_rule_a():
+    from looprl_method.offline import decide
+
+    assert decide.rule_a(_summary(frozen100=_entry(), grpo100=_entry()))["conclusion"] == \
+        "D4 worth training"
+    assert decide.rule_a(_summary(frozen100=_entry(ratio=0.01, lower=0.005),
+                                  grpo100=_entry()))["conclusion"] == \
+        "D4 = frozen teacher re-parameterised"
+    # drift on frozen100 only: not reproduced on a second checkpoint
+    assert decide.rule_a(_summary(frozen100=_entry(), grpo100=_entry(ratio=0.01, lower=0.0)))[
+        "conclusion"].startswith("undecided")
+    # overall drift but not in the body / mid-entropy buckets
+    a = decide.rule_a(_summary(frozen100=_entry(bucket_ratio=0.01), grpo100=_entry()))
+    assert a["checkpoints"]["frozen100"]["verdict"] == "undecided"
+    assert decide.rule_a(_summary(grpo100=_entry()))["conclusion"].startswith("not covered")
+
+
+def test_decide_rule_r_and_recheck():
+    from looprl_method.offline import decide
+
+    s = _summary(frozen100=_entry(), grpo100=_entry())
+    assert decide.r_condition1(s) == ["frozen100", "grpo100"]
+    assert decide.rule_r(s)["conclusion"] == "pending the fp32 recheck"
+    close = {"checkpoints": {"frozen100": _entry(tv=0.052), "grpo100": _entry(tv=0.049)}}
+    ref = {"checkpoints": {"frozen100": _entry(tv=0.05), "grpo100": _entry(tv=0.05)}}
+    assert decide.rule_r(s, close, ref)["conclusion"] == "rank teacher worth one training run"
+    far = {"checkpoints": {"frozen100": _entry(tv=0.09), "grpo100": _entry(tv=0.09)}}
+    assert decide.rule_r(s, far, ref)["conclusion"] == "abandon the rank teacher"
+    small = _summary(frozen100=_entry(tv=0.005), grpo100=_entry())
+    assert decide.rule_r(small)["conclusion"] == "abandon the rank teacher"
+    tail = _summary(frozen100=_entry(final_tv=0.8), grpo100=_entry(eos=0.1))
+    assert decide.rule_r(tail)["conclusion"] == "abandon the rank teacher"
+
+
+def test_decide_check1_and_options():
+    from looprl_method.offline import decide
+
+    ok = {"check1": {"pass": True, "tests": {}}}
+    bad = {"check1": {"pass": False, "tests": {}}}
+    a = decide.rule_a(_summary(frozen100=_entry(), grpo100=_entry()))
+    r = {"conclusion": "abandon the rank teacher"}
+    assert decide.options(a, decide.rule_check1(ok), r)[0].startswith("option 2 (D4): viable")
+    assert decide.options(a, decide.rule_check1(bad), r)[0] == \
+        "option 2 (D4): not done (check 1 failed)"
+    assert decide.options(a, None, r)[1] == "option 3 (rank teacher): not done"
