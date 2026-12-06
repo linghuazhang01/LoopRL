@@ -952,6 +952,9 @@ FAMILY = {
     "grpo_k2_refresh_kl003_loopcd_1p4b_8gpu.yaml": {"teacher": "refresh",
                                                     "refresh_threshold": 0.03,
                                                     "refresh_window": 5},
+    "grpo_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml": {"teacher": "refresh",
+                                                     "refresh_threshold": 0.025,
+                                                     "refresh_window": 5},
     "grpo_k2_refresh_init07_loopcd_1p4b_8gpu.yaml": {"teacher": "refresh",
                                                      "refresh_ratio": 0.7,
                                                      "refresh_window": 5},
@@ -990,6 +993,16 @@ def test_family_configs_add_only_their_method_keys(env, name):
     assert rcfg.loss_agg_settings(cfg).mode == "seq-mean-token-mean"
 
 
+def test_refresh_kl0025_config_is_the_kl003_config_with_threshold_0_025(env):
+    # user 2026-12-06: a lower threshold instead of a refresh cap (fewer refreshes, no third
+    # parameter); everything but the threshold and the wandb naming is the kl003 config
+    new = _naming_free("grpo_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml")
+    old = _naming_free("grpo_k2_refresh_kl003_loopcd_1p4b_8gpu.yaml")
+    assert new["opd"].pop("refresh_threshold") == 0.025
+    assert old["opd"].pop("refresh_threshold") == 0.03
+    assert new == old
+
+
 @pytest.mark.parametrize("stem", ["grpo_k2_loopcd_beta005", "grpo_k2_refresh_kl003_loopcd",
                                   "grpo_k2_refresh_init07_loopcd", "grpo_k2_sharpened"])
 def test_family_2p6b_configs_differ_only_in_the_model(env, stem):
@@ -1002,6 +1015,8 @@ def test_family_2p6b_configs_differ_only_in_the_model(env, stem):
 @pytest.mark.parametrize("name,status,run_name", [
     ("grpo_k2_refresh_kl003_loopcd_1p4b_8gpu.yaml", "opd teacher (refreshed anchor): ",
      "grpo-k2-refresh-kl0.03-loopcd-w0.5-beta0.05-1p4b"),
+    ("grpo_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml", "opd teacher (refreshed anchor): ",
+     "grpo-k2-refresh-kl0.025-loopcd-w0.5-beta0.05-1p4b"),
     ("grpo_k2_refresh_init07_loopcd_1p4b_8gpu.yaml", "opd teacher (refreshed anchor): ",
      "grpo-k2-refresh-init0.7-loopcd-w0.5-beta0.05-1p4b"),
     ("grpo_k2_sharpened_1p4b_8gpu.yaml", "opd teacher: ", "grpo-k2-sharpened-w0.5-beta0.05-1p4b"),

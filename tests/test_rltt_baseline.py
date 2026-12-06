@@ -383,6 +383,7 @@ def test_grpo_1p4b_config_matches_2p6b_except_model(env):
                                   "grpo_k2_online_loopcd_1p4b_8gpu.yaml",
                                   "grpo_k2_loopcd_beta005_1p4b_8gpu.yaml",
                                   "grpo_k2_refresh_kl003_loopcd_1p4b_8gpu.yaml",
+                                  "grpo_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml",
                                   "grpo_k2_refresh_init07_loopcd_1p4b_8gpu.yaml",
                                   "grpo_k2_sharpened_1p4b_8gpu.yaml",
                                   "grpo_k2_w0_1p4b_8gpu.yaml",
@@ -428,6 +429,8 @@ MATCHED_GROUPS = {
              "grpo_k2_beta005": "grpo_k2_loopcd_beta005_1p4b_8gpu.yaml",  # frozen anchor (tpw90n1q)
              # refreshed anchor (main): fixed KL 0.03 | 0.7 x the first 5 steps' KL
              "grpo_k2_refresh_kl003": "grpo_k2_refresh_kl003_loopcd_1p4b_8gpu.yaml",
+             # ... with KL 0.025 (user 2026-12-06): fewer refreshes, no cap; 1.4B only
+             "grpo_k2_refresh_kl0025": "grpo_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml",
              "grpo_k2_refresh_init07": "grpo_k2_refresh_init07_loopcd_1p4b_8gpu.yaml",
              "grpo_k2_sharpened": "grpo_k2_sharpened_1p4b_8gpu.yaml",  # frozen sharpened teacher
              "grpo_k2_w0": "grpo_k2_w0_1p4b_8gpu.yaml",  # frozen w = 0: the base last loop

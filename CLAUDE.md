@@ -50,6 +50,7 @@ launcher 会强制检查 `AGENTS.md` 的规则 1、2、4（训练文件 SHA256 �
 | 1.4B / 2.6B：合并论文 Ours，冻结锚（GRPO + k2，β = 0.05，w = 0.5；1.4B 即 run `tpw90n1q` 的设置） | — | — | `grpo_k2_loopcd_beta005_1p4b_8gpu.yaml` / `grpo_k2_loopcd_beta005_2p6b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B / 2.6B：合并论文主方法，刷新锚，固定阈值（同上，`teacher: refresh`，最近 5 步平均 KL < 0.03） | — | — | `grpo_k2_refresh_kl003_loopcd_1p4b_8gpu.yaml` / `grpo_k2_refresh_kl003_loopcd_2p6b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B / 2.6B：合并论文主方法，刷新锚，相对阈值（同上，最近 5 步平均 KL < 0.7 × 前 5 步平均） | — | — | `grpo_k2_refresh_init07_loopcd_1p4b_8gpu.yaml` / `grpo_k2_refresh_init07_loopcd_2p6b_8gpu.yaml`（方法段 `opd`） |
+| 1.4B：刷新锚，固定阈值 0.025（同上，最近 5 步平均 KL < 0.025；用户 2026-12-06：阈值调低、刷新自然变少，不设刷新上限） | — | — | `grpo_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B / 2.6B：冻结变尖老师（老师 ∝ (P⁽⁴⁾_base)^1.5，没有 loop-1 项） | — | — | `grpo_k2_sharpened_1p4b_8gpu.yaml` / `grpo_k2_sharpened_2p6b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B：冻结 w = 0（老师是 base 自己的第 4 轮） | — | — | `grpo_k2_w0_1p4b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B：GRPO + clip-higher（`clip_ratio_high` 0.28） | `grpo_cliphigher_1p4b_8gpu.yaml` | — | — |
@@ -181,7 +182,7 @@ betas、weight decay、梯度裁剪、KL 系数、temperature、seed、vLLM 参�
       D 的平均**与阈值 κ（窗口只取当前阶段的步，所以每阶段至少 5 步）。κ 全程固定，两种给法二选一：
       `opd.refresh_threshold`（固定 KL，`grpo_k2_refresh_kl003_*` 写 0.03）或 `opd.refresh_ratio`（κ = 比例 × 前 5 步
       D 的平均，第 5 步定下，`grpo_k2_refresh_init07_*` 写 0.7；1.4B 上为 0.0304）。两份只差这一项和 wandb 命名
-      （`tests/test_opd.py`）；2.6B 的 0.03 是按 1.4B 的曲线定的。低于 κ 就在下一步开始时刷新：actor worker
+      （`tests/test_opd.py`）；2.6B 的 0.03 是按 1.4B 的曲线定的。`grpo_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml`（用户 2026-12-06）只把 0.03 改成 0.025、换 wandb 命名（`tests/test_opd.py` 检查）：冻结阶段 KL 的下限约 0.022，κ 越低首次刷新越晚（冻结 run 上 0.025 在第 45 步后），而每刷新一次下限会抬高（`nlmcfdh5` 第 6 阶段停在约 0.030），下限高过 κ 后不再刷新，所以刷新次数自然变少，不加第三个参数；预计 100 步内 2–3 次，是估计。2.6B 的下限未知，暂无 2.6B 副本。低于 κ 就在下一步开始时刷新：actor worker
       把当前权重写成模型目录 `<output>/opd_refresh/anchor_after_step_<t>`（`code/looprl_method/anchor.py`），再用它
       重建老师引擎（只换权重，config 仍是 `model.path` 的）。每阶段同一个 w，不设上限。状态逐步写入
       `<output>/opd_refresh/state.json`，续训时重放规则并加载最后一个锚（规则改了就拒绝续训，12-02 的分块规则的
