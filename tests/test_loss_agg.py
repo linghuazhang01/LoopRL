@@ -44,6 +44,9 @@ GRPO_K2_CONFIGS = ("grpo_k2_loopcd_1p4b_8gpu.yaml", "grpo_k2_online_loopcd_1p4b_
                    "grpo_k2_refresh_kl003_loopcd_2p6b_8gpu.yaml",
                    "grpo_k2_refresh_init07_loopcd_2p6b_8gpu.yaml",
                    "grpo_k2_sharpened_2p6b_8gpu.yaml")
+# the frozen-anchor config without the GRPO term (opd.rl_coef 0, user 2026-12-07): the same
+# aggregation as its GRPO + k2 base config
+OPD_K2_CONFIGS = ("opd_k2_loopcd_beta005_1p4b_8gpu.yaml",)
 DRGRPO = LossAggSettings(mode="drgrpo", norm_len=16384)
 SEQ = LossAggSettings(mode="seq-mean-token-mean")
 
@@ -311,7 +314,8 @@ def test_rltt_loss_terms_use_the_vendor_scale():
 
 # ---------- configs ----------
 
-@pytest.mark.parametrize("name", GRPO_CONFIGS + EXTRAP_CONFIGS + GRPO_K2_CONFIGS + OPD_FULL_CONFIGS)
+@pytest.mark.parametrize("name", GRPO_CONFIGS + EXTRAP_CONFIGS + GRPO_K2_CONFIGS + OPD_FULL_CONFIGS
+                         + OPD_K2_CONFIGS)
 def test_grpo_configs_use_the_per_response_mean(env, name):
     cfg = rcfg.load_config(str(paths.config_file(name)))
     assert rcfg.loss_agg_settings(cfg) == SEQ

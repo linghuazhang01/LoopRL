@@ -48,6 +48,7 @@ launcher 会强制检查 `AGENTS.md` 的规则 1、2、4（训练文件 SHA256 �
 | 1.4B：GRPO + k2（KDRL 形式，老师同 OPD，β = 0.01） | — | — | `grpo_k2_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B：GRPO + k2，实时老师（当前模型的 LoopCD 分布，stop-gradient，β = 0.05） | — | — | `grpo_k2_online_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B / 2.6B：合并论文 Ours，冻结锚（GRPO + k2，β = 0.05，w = 0.5；1.4B 即 run `tpw90n1q` 的设置） | — | — | `grpo_k2_loopcd_beta005_1p4b_8gpu.yaml` / `grpo_k2_loopcd_beta005_2p6b_8gpu.yaml`（方法段 `opd`） |
+| 1.4B：只蒸馏（冻结锚的配置去掉 GRPO 项，`opd.rl_coef` 0；用户 2026-12-07：奖励项的消融） | — | — | `opd_k2_loopcd_beta005_1p4b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B / 2.6B：合并论文主方法，刷新锚，固定阈值（同上，`teacher: refresh`，最近 5 步平均 KL < 0.03） | — | — | `grpo_k2_refresh_kl003_loopcd_1p4b_8gpu.yaml` / `grpo_k2_refresh_kl003_loopcd_2p6b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B / 2.6B：合并论文主方法，刷新锚，相对阈值（同上，最近 5 步平均 KL < 0.7 × 前 5 步平均） | — | — | `grpo_k2_refresh_init07_loopcd_1p4b_8gpu.yaml` / `grpo_k2_refresh_init07_loopcd_2p6b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B：刷新锚，固定阈值 0.025（同上，最近 5 步平均 KL < 0.025；用户 2026-12-06：阈值调低、刷新自然变少，不设刷新上限） | — | — | `grpo_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
@@ -173,7 +174,7 @@ betas、weight decay、梯度裁剪、KL 系数、temperature、seed、vLLM 参�
     要求存）= `opd_full_rkl_loopcd_1p4b_8gpu.yaml` 加 `teacher: online`、换 wandb 命名（`tests/test_opd.py`
     检查），改全词表反向 KL 配置时要同步改它。目标随学生移动、没有固定点（ELPD 草稿 fact d 预测外推方向
     持续放大），dry-run 的 `reference_policy` 以 `opd teacher (online, full vocabulary)` 开头。
-  - 合并论文的配置族（用户 2026-12-02）：全部是 GRPO + k2、β = 0.05、w = 0.5、r = 1，因为冻结锚的结果复用
+  - 合并论文的配置族（用户 2026-12-02）：全部是 GRPO + k2（只蒸馏的那一份去掉 GRPO 项）、β = 0.05、w = 0.5、r = 1，因为冻结锚的结果复用
     run `tpw90n1q`（`grpo_k2_loopcd_1p4b_8gpu.yaml` + 命令行 `opd.kd_coef=0.05`，commit 8d700bc）。
     `grpo_k2_loopcd_beta005_{1p4b,2p6b}_8gpu.yaml`（冻结锚）是基准；`tests/test_opd.py` 检查其余各份只多出
     自己的方法键，2.6B 与 1.4B 只差模型：
@@ -193,6 +194,9 @@ betas、weight decay、梯度裁剪、KL 系数、temperature、seed、vLLM 参�
       去掉 loop-1 项，等于 base 第 4 轮在温度 2/3 下的分布。依赖模型前向的 `extrap_contrast`（2026-12-02 加入），
       **`LOOPRL_MODEL_DIR` 要用 `prepare_model` 重建**。只支持 `sampled` / `k2`。
     - `opd.omega: 0.0`（`grpo_k2_w0_1p4b_8gpu.yaml`）：老师是 base 自己的第 4 轮（只有 KL 拉回初始模型）。
+    - `opd.rl_coef: 0.0`（`opd_k2_loopcd_beta005_1p4b_8gpu.yaml`，用户 2026-12-07：奖励项的消融）：只蒸馏，
+      loss = 0.05 × k2 项。`tests/test_opd.py` 检查它与冻结锚配置只差 `opd.rl_coef` 和 wandb 命名。结果奖励照常
+      计算和记录，但不进入 loss；wandb 的 `loss/pg` 为 0。改冻结锚配置时要同步改它。
     - 默认值（`teacher: frozen`、`sharpen_only: false`）下 loss 逐位不变；dry-run 的 `opd` 段多出
       `refresh_threshold`、`refresh_ratio`（默认都是 null，只有 `teacher: refresh` 能设，且必须设其一）、
       `refresh_window`、`sharpen_only` 四个键。测试：`tests/test_opd_refresh.py`（规则、续训、

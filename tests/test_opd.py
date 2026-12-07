@@ -980,6 +980,37 @@ def test_beta005_config_is_grpo_k2_with_beta_0_05(env):
     assert cfg.wandb.run_name == "grpo-k2-loopcd-w0.5-beta0.05-1p4b"  # tpw90n1q's run name
 
 
+def test_opd_k2_config_is_the_frozen_anchor_config_without_the_grpo_term(env):
+    # user 2026-12-07: ablation of the reward term; only opd.rl_coef and the wandb naming differ
+    name = "opd_k2_loopcd_beta005_1p4b_8gpu.yaml"
+    new, base = _naming_free(name), _naming_free(BETA005_CONFIG.name)
+    assert new["opd"].pop("rl_coef") == 0.0 and base["opd"].pop("rl_coef") == 1.0
+    assert new == base
+    cfg = rcfg.load_config(str(paths.config_file(name)))
+    s = rcfg.opd_settings(cfg)
+    assert s == opd.OPDSettings(**{**BETA005_SECTION, "rl_coef": 0.0})
+    assert s.rl_coef == 0.0 and s.kd_coef == 0.05 and s.estimator == "k2"
+    assert not s.pure_distillation  # weighted branch: loss = 0.05 * k2, loss_term/pg = 0
+    assert rcfg.loss_agg_settings(cfg).mode == "seq-mean-token-mean"
+    assert cfg.wandb.run_name == "opd-k2-loopcd-w0.5-beta0.05-1p4b"
+
+
+def test_opd_k2_dry_run(env, capsys, monkeypatch):
+    from rltt_baseline import launch
+
+    _clean_launch_env(monkeypatch)
+    name = "opd_k2_loopcd_beta005_1p4b_8gpu.yaml"
+    assert launch.main(["--config", str(paths.config_file(name)), "--dry-run"]) == 0
+    resolved = json.loads(capsys.readouterr().out)
+    ar = resolved["verl_overrides"]["actor_rollout_ref"]
+    assert ar["actor"]["opd"] == {**BETA005_SECTION, "rl_coef": 0.0, "teacher": "frozen",
+                                  **EXTRA_DEFAULTS}
+    assert ar["loss_agg"] == {"mode": "seq-mean-token-mean", "norm_len": None}
+    assert "engine_kwargs" not in ar["rollout"]  # ordinary last-loop rollout
+    assert resolved["reference_policy"].startswith("opd teacher: ")
+    assert resolved["config"]["wandb"]["run_name"] == "opd-k2-loopcd-w0.5-beta0.05-1p4b"
+
+
 @pytest.mark.parametrize("name", sorted(FAMILY))
 def test_family_configs_add_only_their_method_keys(env, name):
     new, base = _naming_free(name), _naming_free(BETA005_CONFIG.name)
