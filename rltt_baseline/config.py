@@ -37,6 +37,12 @@ A config file has these top-level keys:
     ``chunk_tokens`` (default 512; response tokens per ``lm_head`` call), ``loop_weights``
     (default false; also record each token's exit-gate distribution ``exit_pdf`` and, in PLC runs,
     the PLC loop weights ``plc_weight``).
+    ``advantage_tokens``: the driver writes, on every audited step, each response token's GRPO
+    advantage and sampled-token log-prob, and with an OPD sampled-token teacher also its
+    log-prob, R = log pi_T - log P_old and the per-token coefficient rl_coef * A + kd_coef * R,
+    to ``<output_dir>/advantage_audit/step_<step>.npz`` (``rltt_baseline.advantage_audit``).
+    Keys: ``enabled`` (default false), ``every_n_steps`` (default 1). verl 0.9.1 engine path
+    only.
 ``plc``
     PLC (``rltt_baseline.plc``): GRPO on the final loop plus an off-policy auxiliary term on the
     earlier loops, ``trainer: rltt`` only. Keys and defaults are the fields of
@@ -127,9 +133,10 @@ WANDB_KEYS = {"enabled", "mode", "project", "entity", "run_name", "tags", "notes
 LOOP_WEIGHTINGS = {"uniform", "progressive", "exit_pdf", "learned"}
 ROLLOUT_KEYS = {"kv_layout", "log_probs"}
 MODEL_KEYS = {"num_hidden_layers"}
-AUDIT_KEYS = {"loop_distribution"}
+AUDIT_KEYS = {"loop_distribution", "advantage_tokens"}
 LOOP_AUDIT_DEFAULTS = {"enabled": False, "every_n_steps": 1, "top_k": 5, "save_tokens": True,
                        "chunk_tokens": 512, "loop_weights": False}
+ADVANTAGE_AUDIT_DEFAULTS = {"enabled": False, "every_n_steps": 1}
 KV_LAYOUTS = ("full", "decode_last")
 # Vendor default of verl ``algorithm.use_kl_in_reward``: the GRPO script adds the KL to the
 # reward, the RLTT script uses a KL loss. This project never puts the KL in the reward.
@@ -166,6 +173,7 @@ def load_config(path: str, overrides: Optional[List[str]] = None) -> DictConfig:
     if bad:
         raise KeyError(f"unknown audit keys {sorted(bad)}; allowed {sorted(AUDIT_KEYS)}")
     check_loop_audit(cfg.audit.get("loop_distribution"))
+    check_advantage_audit(cfg.audit.get("advantage_tokens"))
     plc_settings(cfg)  # validates the plc section
     extrap_settings(cfg)  # validates the extrap section
     opd_settings(cfg)  # validates the opd section
@@ -179,20 +187,39 @@ def load_config(path: str, overrides: Optional[List[str]] = None) -> DictConfig:
     return cfg
 
 
-def check_loop_audit(audit) -> None:
+def _check_audit_section(name: str, audit, defaults: dict) -> None:
     if audit is None:
         return
-    bad = set(audit.keys()) - set(LOOP_AUDIT_DEFAULTS)
+    if not isinstance(audit, Mapping):
+        raise TypeError(f"audit.{name} must be a mapping of settings, got {audit!r}")
+    bad = set(audit.keys()) - set(defaults)
     if bad:
-        raise KeyError(f"unknown audit.loop_distribution keys {sorted(bad)}; "
-                       f"allowed {sorted(LOOP_AUDIT_DEFAULTS)}")
-    for name, value in audit.items():
-        if isinstance(LOOP_AUDIT_DEFAULTS[name], bool):
+        raise KeyError(f"unknown audit.{name} keys {sorted(bad)}; allowed {sorted(defaults)}")
+    for key, value in audit.items():
+        if isinstance(defaults[key], bool):
             if not isinstance(value, bool):
-                raise TypeError(f"audit.loop_distribution.{name} must be a bool, got {value!r}")
+                raise TypeError(f"audit.{name}.{key} must be a bool, got {value!r}")
         elif isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-            raise ValueError(f"audit.loop_distribution.{name} must be a positive int, "
-                             f"got {value!r}")
+            raise ValueError(f"audit.{name}.{key} must be a positive int, got {value!r}")
+
+
+def check_loop_audit(audit) -> None:
+    _check_audit_section("loop_distribution", audit, LOOP_AUDIT_DEFAULTS)
+
+
+def check_advantage_audit(audit) -> None:
+    _check_audit_section("advantage_tokens", audit, ADVANTAGE_AUDIT_DEFAULTS)
+
+
+def advantage_audit_settings(cfg: DictConfig, args: argparse.Namespace) -> Optional[dict]:
+    """The driver's ``audit.advantage_tokens`` settings with the output directory, or None when
+    the audit is off (``rltt_baseline.advantage_audit``; verl 0.9.1 engine path only)."""
+    settings = OmegaConf.to_container(cfg.audit.get("advantage_tokens") or {}, resolve=True)
+    settings = {**ADVANTAGE_AUDIT_DEFAULTS, **settings}
+    if not settings.pop("enabled"):
+        return None
+    settings["dir"] = os.path.join(os.path.abspath(str(args.output_dir)), "advantage_audit")
+    return settings
 
 
 def _coerce(name: str, value, default):

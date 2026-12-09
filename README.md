@@ -31,6 +31,7 @@ commit `06189850`，不做任何修改。本仓库只补上原作缺少的部分
 | `rltt_baseline/workers.py` | RLTT 训练时额外记录逐轮熵、期望退出轮次和总 loss，原作的 loss 计算不变 |
 | `rltt_baseline/plc.py`、`plc_workers.py` | PLC（`plc.enabled`，默认关闭）：最后一轮做 GRPO，前几轮用截断重要性比率的 off-policy PPO 代理目标加指向最后一轮的正向 KL 信赖域；λ=0 退回 GRPO |
 | `rltt_baseline/loop_audit.py` | 逐轮分布审计（`audit.loop_distribution`，所有配置都打开）：每个生成 token 上各轮分布的 KL、熵和 top-k，按步写入 `audit/` |
+| `rltt_baseline/advantage_audit.py` | 逐 token 的 advantage 审计（`audit.advantage_tokens`，所有配置都打开）：每个回答 token 的 GRPO advantage、老师与学生 log-prob、R 和 rl_coef·A + kd_coef·R，driver 按步写入 `advantage_audit/` |
 | `rltt_baseline/loss_agg.py`、`grpo_workers.py` | loss 聚合方式（`loss_agg` 段）：Dr. GRPO 常数归一化、按题组内 token 平均；结果与 micro-batch 怎么切无关。GRPO 由 `grpo_workers.py` 的 `RowAggPPOActor` 实现，PLC 由 `plc_workers.py` 实现；`grpo_workers.py` 同时挂逐轮分布审计 |
 | `rltt_baseline/diagnostics/` | 逐轮梯度探测：rollout 生成（`rollouts.py`）与探测（`probe.py`），GRPO loss 与 verl 0.6.1 逐项一致 |
 | `b300.environment.yaml`、`configs/b300.requirements.txt`、`scripts/setup_env.sh` | 历史 B300 环境目标；新迁移目标见 `b200_environment.yaml` |
@@ -574,6 +575,38 @@ token["topk_probs"][17, 0]         # 对应的概率
 - 审计步号优先使用 driver 在加载 checkpoint 后传给 worker 的真实 `global_steps`；续训缺少该元数据会报错。
   launcher 同时读出 checkpoint 步数 n，以 `loop_audit.first_step=n+1` 记录起始编号；新训练可用调用计数回退。
   已有 `summary.json` 的审计步不会被覆盖；启用 LoRA 仍会拒绝启动。
+
+### 逐 token 的 advantage 审计
+
+`audit.advantage_tokens`（`rltt_baseline/advantage_audit.py`，2026-12-08 加入，所有配置都打开）记录每个回答
+token 的策略梯度系数由什么组成。driver 读 `_update_actor` 收到的 batch（advantage 已经算好），在这次更新返回之后
+把整步写成 `<output_dir>/advantage_audit/step_<step>.npz`：
+
+- 每个 token：`token_id`、`advantage`（verl 的 token advantage，GRPO 下每条回答内相同）、`student_log_prob`
+  （verl 的 `old_log_probs`）；OPD 的 `sampled` / `k2` 估计器另有 `teacher_log_prob`、
+  `r` = log π_T − log P_old 和 `coef` = `rl_coef`·A + `kd_coef`·R。每步只更新一次（比率为 1），GRPO + k2 的更新是
+  −agg[coef · ∇log P(y)]，所以 `coef` 就是这个 token 实际的 advantage。
+- 每条回答：`offsets`（第 i 条是 `offsets[i]:offsets[i+1]`）、`uid`（同一题的 8 条相同）、`score`、`correct`、
+  `response_length`、`truncated`、`row_advantage`（Â_i）、`row_advantage_spread`（回答内 advantage 的最大偏差，
+  GRPO 下为 0）。
+- 标量：`step`、`method`、`rl_coef`、`kd_coef`、`estimator`、`teacher`、`omega`、`has_teacher`。
+
+```python
+from rltt_baseline.advantage_audit import read_step
+d = read_step("<output_dir>/advantage_audit/step_000046.npz")
+beta_r = float(d["kd_coef"]) * d["r"]          # 每个 token 的 β·R
+```
+
+- 只读，loss 不变，不增加前向；只在 verl 0.9.1 路径写（verl 0.6.1 只打印警告）。
+- loss 里的 R 用训练前向的 log P，审计用同一组权重的 `old_log_probs`，两者只差数值误差。
+  PLC 的 `old_log_probs` 是最后一轮；EP-GRPO 的是外推策略 π_ω。
+- 磁盘：不压缩（float32 的 log-prob 几乎压不动，压缩会让 driver 每步多等几秒），有老师时每个 token 24 字节，
+  512 条 × 约 8,000 token 约 100 MB/步、100 步约 10 GB；用 `every_n_steps` 调稀疏。写盘时间算在
+  `timing_s/update_actor` 里，wandb 另记 `advantage_audit/write_s`。
+- 更新失败的步不写。某步的文件已经存在时（续训前崩溃的那次尝试，或同一输出目录里的上一次运行），旧文件改名为
+  `step_<step>.npz.stale-<时间>` 再写新的，所以 `step_<step>.npz` 总是这一步最后一次执行的数据。
+- 出错时先打印日志，目录可写时再写 `error_step_<step>.txt`，wandb 记 `advantage_audit/error`，训练继续。
+  wandb 另记 `advantage_audit/{tokens,responses,megabytes,write_s,replaced_stale}`。
 
 ### 逐轮梯度探测
 

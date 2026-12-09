@@ -177,3 +177,12 @@ audit:
     chunk_tokens: 512   # response tokens per lm_head call; lower it if the audit runs out of memory
     loop_weights: true  # also per-token exit_pdf (n, T) and, in PLC runs, the PLC loop weights
                         # plc_weight (n, T); 16 bytes per token each
+  advantage_tokens:
+    # Per-token policy-gradient terms on every response token (rltt_baseline.advantage_audit),
+    # written by the driver to <output_dir>/advantage_audit/step_<step>.npz from the batch that
+    # _update_actor receives: token id, GRPO advantage A, sampled-token log-prob and, with an OPD
+    # sampled-token teacher (k2 / sampled), the teacher log-prob, R = log pi_T - log P_old and
+    # coef = rl_coef * A + kd_coef * R. Read-only, the loss is unchanged; about 24 bytes per token
+    # before compression (~100 MB per step at 512 x 8k tokens). verl 0.9.1 engine path only.
+    enabled: true
+    every_n_steps: 1    # audited steps: 1, 1 + n, 1 + 2n, ...

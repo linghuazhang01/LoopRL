@@ -96,8 +96,10 @@ def run(config):
     from verl.workers.utils.padding import left_right_2_no_padding, no_padding_2_padding
 
     from looprl_method.refresh import RefreshTrainerMixin
+    from rltt_baseline.advantage_audit import AdvantageAuditTrainerMixin
 
-    class LoopRLTrainer(RefreshTrainerMixin, RayPPOTrainer):
+    # audit.advantage_tokens reads the batch _update_actor receives (after the advantages)
+    class LoopRLTrainer(AdvantageAuditTrainerMixin, RefreshTrainerMixin, RayPPOTrainer):
         def _compute_old_log_prob(self, batch):
             # opd.teacher=refresh: a refresh scheduled by the previous step (or the anchor of a
             # resumed run) moves the teacher before this step's teacher log-probs

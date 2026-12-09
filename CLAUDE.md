@@ -79,7 +79,11 @@ betas、weight decay、梯度裁剪、KL 系数、temperature、seed、vLLM 参�
 同一个 wandb 项目 `looprl-ouro`，靠 run 名和 tag 区分方法与规模；消融和多 seed 的 run 用
 `wandb.run_name=...` 起不同的名字。逐轮分布审计（`audit.loop_distribution`）
 在所有配置里都打开；它只读 `compute_log_prob` 那次前向的隐状态，不改变训练，但每次运行写几十 GB，
-要关或调稀疏时整组一起改。
+要关或调稀疏时整组一起改。逐 token 的 advantage 审计（`audit.advantage_tokens`，用户 2026-12-08 要求，
+`rltt_baseline/advantage_audit.py`）同样在所有配置里打开、属于共享键：driver 在每步更新之后把整步每个
+回答 token 的 GRPO advantage、学生 log-prob，以及 OPD `sampled` / `k2` 下的老师 log-prob、R 和
+`rl_coef·A + kd_coef·R` 写进 `<output_dir>/advantage_audit/step_<step>.npz`（不压缩，约 100 MB/步，只在 verl 0.9.1 路径写），
+不改变训练。
 
 这由 `tests/test_rltt_baseline.py::test_matched_configs_share_all_non_method_settings` 强制检查，
 对照组列在该文件的 `MATCHED_GROUPS` 里。因此：

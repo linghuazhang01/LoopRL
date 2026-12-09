@@ -77,6 +77,7 @@ from rltt_baseline.config import (
     add_opd_overrides,
     add_plc_overrides,
     add_rollout_overrides,
+    advantage_audit_settings,
     apply_verl_overrides,
     build_args,
     check_kl_not_in_reward,
@@ -283,6 +284,7 @@ def main(argv=None) -> int:
     check_rollout_token_budget(overrides, args)
     check_last_loop_logits(overrides)
     loop_audit = (overrides.get("actor_rollout_ref") or {}).get("loop_audit")
+    advantage_audit = advantage_audit_settings(cfg, args)
     train_check = train_file_check(args.train_file)
     violations = policy_violations(cfg, args, overrides, train_check)
 
@@ -301,6 +303,8 @@ def main(argv=None) -> int:
             "loss_agg": OmegaConf.to_container(cfg.get("loss_agg", {}), resolve=True),
             "loop_weighting": getattr(args, "loop_weighting", "uniform"),
             "progressive_alpha": getattr(args, "progressive_alpha", 1.0),
+            # driver-side per-token advantage audit (rltt_baseline.advantage_audit), or None
+            "advantage_audit": advantage_audit,
         }
         native_config = build_native_config(legacy, args)
 
@@ -315,6 +319,8 @@ def main(argv=None) -> int:
         "env": env,
         "verl_overrides": overrides,
         "reference_policy": reference_policy_status(cfg.trainer, overrides),
+        # written by the verl 0.9.1 driver only (rltt_baseline.advantage_audit)
+        "advantage_audit": advantage_audit,
         "env_file": {"path": str(env_file), "exists": env_file.is_file(),
                      "loaded_keys": env_file_keys},
         "wandb_api_key": wandb_key_status(cfg, os.environ),
@@ -335,6 +341,9 @@ def main(argv=None) -> int:
             raise SystemExit("opd.enabled is implemented only on the verl 0.9.1 engine path "
                              f"(installed verl: {runtime['installed']['verl']})")
         require_legacy_trainer(runtime)
+        if advantage_audit:
+            print("warning: audit.advantage_tokens is written by the verl 0.9.1 driver only; "
+                  "this verl 0.6.1 run writes no advantage_audit/", file=sys.stderr)
     n_gpus = args.n_gpus
     if n_gpus is None:
         import torch
