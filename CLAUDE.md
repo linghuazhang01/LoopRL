@@ -52,6 +52,7 @@ launcher 会强制检查 `AGENTS.md` 的规则 1、2、4（训练文件 SHA256 �
 | 1.4B / 2.6B：合并论文主方法，刷新锚，固定阈值（同上，`teacher: refresh`，最近 5 步平均 KL < 0.03） | — | — | `grpo_k2_refresh_kl003_loopcd_1p4b_8gpu.yaml` / `grpo_k2_refresh_kl003_loopcd_2p6b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B / 2.6B：合并论文主方法，刷新锚，相对阈值（同上，最近 5 步平均 KL < 0.7 × 前 5 步平均） | — | — | `grpo_k2_refresh_init07_loopcd_1p4b_8gpu.yaml` / `grpo_k2_refresh_init07_loopcd_2p6b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B：刷新锚，固定阈值 0.025（同上，最近 5 步平均 KL < 0.025；用户 2026-12-06：阈值调低、刷新自然变少，不设刷新上限） | — | — | `grpo_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
+| 1.4B：只蒸馏 + 刷新锚（κ = 0.025 的配置去掉 GRPO 项，`opd.rl_coef` 0；用户 2026-12-09：刷新锚下奖励项的消融） | — | — | `opd_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B / 2.6B：冻结变尖老师（老师 ∝ (P⁽⁴⁾_base)^1.5，没有 loop-1 项） | — | — | `grpo_k2_sharpened_1p4b_8gpu.yaml` / `grpo_k2_sharpened_2p6b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B：冻结 w = 0（老师是 base 自己的第 4 轮） | — | — | `grpo_k2_w0_1p4b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B：GRPO + clip-higher（`clip_ratio_high` 0.28） | `grpo_cliphigher_1p4b_8gpu.yaml` | — | — |
@@ -201,6 +202,11 @@ betas、weight decay、梯度裁剪、KL 系数、temperature、seed、vLLM 参�
     - `opd.rl_coef: 0.0`（`opd_k2_loopcd_beta005_1p4b_8gpu.yaml`，用户 2026-12-07：奖励项的消融）：只蒸馏，
       loss = 0.05 × k2 项。`tests/test_opd.py` 检查它与冻结锚配置只差 `opd.rl_coef` 和 wandb 命名。结果奖励照常
       计算和记录，但不进入 loss；wandb 的 `loss/pg` 为 0。改冻结锚配置时要同步改它。
+    - `opd.rl_coef: 0.0` + 刷新锚（`opd_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml`，用户 2026-12-09：刷新锚下奖励项的消融）：
+      = `grpo_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml` 改 `rl_coef: 0`、换 wandb 命名；也 = 上面的只蒸馏配置加
+      `teacher: refresh`、`refresh_threshold: 0.025`、`refresh_window: 5`（`tests/test_opd.py` 两边都检查）。和冻结的那一对合起来
+      是 2 × 2（有无奖励 × 冻结 / 刷新）。刷新**规则**与主方法相同，刷新**步**不强制相同：没有 GRPO 项时 KL 下降速度可能不同，
+      刷新次数和时间（`fiz1vsif` 是第 45、69、90 步后）要和结果一起报告。改 κ0.025 配置或只蒸馏配置时要同步改它。
     - 默认值（`teacher: frozen`、`sharpen_only: false`）下 loss 逐位不变；dry-run 的 `opd` 段多出
       `refresh_threshold`、`refresh_ratio`（默认都是 null，只有 `teacher: refresh` 能设，且必须设其一）、
       `refresh_window`、`sharpen_only` 四个键。测试：`tests/test_opd_refresh.py`（规则、续训、

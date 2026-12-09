@@ -762,6 +762,7 @@ run `tpw90n1q`（commit 8d700bc，`grpo_k2_loopcd_1p4b_8gpu.yaml` + `opd.kd_coef
 | Ours，刷新锚（主方法），固定阈值 | `grpo_k2_refresh_kl003_loopcd_1p4b_8gpu.yaml` | `grpo_k2_refresh_kl003_loopcd_2p6b_8gpu.yaml` | `teacher: refresh`、`refresh_threshold: 0.03`、`refresh_window: 5` |
 | Ours，刷新锚（主方法），相对阈值 | `grpo_k2_refresh_init07_loopcd_1p4b_8gpu.yaml` | `grpo_k2_refresh_init07_loopcd_2p6b_8gpu.yaml` | `teacher: refresh`、`refresh_ratio: 0.7`、`refresh_window: 5` |
 | Ours，刷新锚，固定阈值 0.025（用户 2026-12-06） | `grpo_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml` | — | `teacher: refresh`、`refresh_threshold: 0.025`、`refresh_window: 5` |
+| 只蒸馏：刷新锚（κ = 0.025）去掉 GRPO 项（用户 2026-12-09，刷新锚下奖励项的消融；刷新规则相同，刷新发生在哪几步由本 run 自己的 KL 决定） | `opd_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml` | — | `rl_coef: 0.0`、`teacher: refresh`、`refresh_threshold: 0.025`、`refresh_window: 5` |
 | 冻结变尖老师 | `grpo_k2_sharpened_1p4b_8gpu.yaml` | `grpo_k2_sharpened_2p6b_8gpu.yaml` | `sharpen_only: true` |
 | 冻结 w = 0 | `grpo_k2_w0_1p4b_8gpu.yaml` | — | `omega: 0.0` |
 | GRPO + clip-higher | `grpo_cliphigher_1p4b_8gpu.yaml` | — | `clip_ratio_high: 0.28`（GRPO 配置） |

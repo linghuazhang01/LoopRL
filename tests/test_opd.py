@@ -1011,6 +1011,48 @@ def test_opd_k2_dry_run(env, capsys, monkeypatch):
     assert resolved["config"]["wandb"]["run_name"] == "opd-k2-loopcd-w0.5-beta0.05-1p4b"
 
 
+OPD_K2_REFRESH = "opd_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml"
+REFRESH_KL0025 = "grpo_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml"
+
+
+def test_opd_k2_refresh_config_is_the_kl0025_config_without_the_grpo_term(env):
+    # user 2026-12-09: the reward ablation of the refreshed anchor; only opd.rl_coef and the
+    # wandb naming differ from the kappa = 0.025 config
+    new, base = _naming_free(OPD_K2_REFRESH), _naming_free(REFRESH_KL0025)
+    assert new["opd"].pop("rl_coef") == 0.0 and base["opd"].pop("rl_coef") == 1.0
+    assert new == base
+    cfg = rcfg.load_config(str(paths.config_file(OPD_K2_REFRESH)))
+    s = rcfg.opd_settings(cfg)
+    assert s == opd.OPDSettings(**{**BETA005_SECTION, **FAMILY[REFRESH_KL0025], "rl_coef": 0.0})
+    assert s.refresh_teacher and not s.pure_distillation  # loss = 0.05 * k2
+    assert rcfg.loss_agg_settings(cfg).mode == "seq-mean-token-mean"
+    assert cfg.wandb.run_name == "opd-k2-refresh-kl0.025-loopcd-w0.5-beta0.05-1p4b"
+
+
+def test_opd_k2_refresh_config_is_the_frozen_opd_k2_config_with_the_refresh_rule(env):
+    # the other side of the 2 x 2: the frozen-teacher distillation-only config plus the refresh keys
+    new, base = _naming_free(OPD_K2_REFRESH), _naming_free("opd_k2_loopcd_beta005_1p4b_8gpu.yaml")
+    for key, value in FAMILY[REFRESH_KL0025].items():
+        assert new["opd"].pop(key) == value, key
+    assert new == base
+
+
+def test_opd_k2_refresh_dry_run(env, capsys, monkeypatch):
+    from rltt_baseline import launch
+
+    _clean_launch_env(monkeypatch)
+    assert launch.main(["--config", str(paths.config_file(OPD_K2_REFRESH)), "--dry-run"]) == 0
+    resolved = json.loads(capsys.readouterr().out)
+    ar = resolved["verl_overrides"]["actor_rollout_ref"]
+    assert ar["actor"]["opd"] == {**BETA005_SECTION, "teacher": "frozen", **EXTRA_DEFAULTS,
+                                  **FAMILY[REFRESH_KL0025], "rl_coef": 0.0}
+    assert ar["loss_agg"] == {"mode": "seq-mean-token-mean", "norm_len": None}
+    assert "engine_kwargs" not in ar["rollout"]  # ordinary last-loop rollout
+    assert resolved["reference_policy"].startswith("opd teacher (refreshed anchor): ")
+    assert resolved["config"]["wandb"]["run_name"] == (
+        "opd-k2-refresh-kl0.025-loopcd-w0.5-beta0.05-1p4b")
+
+
 @pytest.mark.parametrize("name", sorted(FAMILY))
 def test_family_configs_add_only_their_method_keys(env, name):
     new, base = _naming_free(name), _naming_free(BETA005_CONFIG.name)
