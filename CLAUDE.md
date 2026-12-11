@@ -342,6 +342,16 @@ betas、weight decay、梯度裁剪、KL 系数、temperature、seed、vLLM 参�
   两份依赖除 CUDA 构建外版本必须相同（`tests/test_hardware.py` 检查）。flash-attn 在第二步对已装 torch 编译。
 - H800 与 B200 的 vLLM 注意力后端不同（FA3 / FlashInfer），跨机器的曲线不逐位可比，实验记录写明 GPU 型号。
 
+## 只改实现的提速（用户 2026-12-11 要求，不改训练）
+
+- 六项：driver 指标和审计汇总放后台线程、checkpoint 的 `huggingface/` 导出后台写、审计分片后台压缩、
+  GRPO / OPD / extrap 训练前向不对用不到的轮求导（`per_loop_grad`）、冻结 / 刷新 OPD 老师只算 LoopCD
+  log-prob、刷新锚时把 actor 分片直接拷进老师引擎。细节见 README“只改实现的提速”。
+- 约束：这些改动不得改变 loss、梯度、采样、日志指标的数值、checkpoint 内容和续训；以后改这几处
+  （`engine_utils.py`、`verl09_engine.py`、`verl09_audit.py`、`metrics.py`、`anchor.copy_engine_weights`）
+  要保持这一点，`tests/test_speedups.py` 检查可在 CPU 上验证的部分。
+- `per_loop_grad` 需要用 `prepare_model` 重建 `LOOPRL_MODEL_DIR`；旧目录能跑但没有这项提速。
+
 ## 其他
 
 - 训练用 `bash scripts/run_train.sh <config> [overrides]`；它先跑 `--dry-run` 校验配置再启动。

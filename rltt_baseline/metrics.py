@@ -21,8 +21,14 @@ reasoning RL. All keys are prefixed ``reasoning/``:
 
 With ``audit.loop_distribution`` the same wrapper also finalizes the step's per-loop audit and
 adds its ``loop_audit/*`` statistics (``rltt_baseline.loop_audit``).
+
+On the verl 0.9.1 path the driver computes both off the critical path (``start_reasoning_metrics``
+before the actor update, ``start_loop_audit_finalize`` after it, while the checkpoint is saved
+and the weights are synced); the wrapper then only collects the results. Same functions on the
+same batch, so the values are unchanged. Without those calls the wrapper computes them itself.
 """
 
+import threading
 from collections import defaultdict
 from typing import Callable, Dict, Optional, Sequence
 
@@ -142,6 +148,61 @@ def batch_reasoning_metrics(
     )
 
 
+class _Job:
+    """A function run in its own thread; ``result()`` joins it and re-raises its exception."""
+
+    def __init__(self, fn, *args):
+        self._value, self._error = None, None
+
+        def run():
+            try:
+                self._value = fn(*args)
+            except BaseException as exc:  # re-raised on the driver's main thread
+                self._error = exc
+
+        # not a daemon: an exiting driver finishes the job (e.g. the audit summary) first
+        self._thread = threading.Thread(target=run, daemon=False)
+        self._thread.start()
+
+    def result(self):
+        self._thread.join()
+        if self._error is not None:
+            raise self._error
+        return self._value
+
+
+# set by install_driver_metrics; the background jobs of the current training step
+_DRIVER = {"installed": None, "reasoning": None, "audit": None}
+
+
+def start_reasoning_metrics(batch) -> None:
+    """Compute this step's ``reasoning/*`` metrics in a background thread (the batch has its
+    rewards and advantages; nothing changes the fields read before compute_data_metrics)."""
+    cfg = _DRIVER["installed"]
+    if cfg is None:
+        return
+    _DRIVER["reasoning"] = _Job(batch_reasoning_metrics, batch, cfg["decode"],
+                                cfg["extract_answer"], cfg["correct_threshold"])
+
+
+def start_loop_audit_finalize(batch) -> None:
+    """Finalize this step's loop audit in a background thread. Call only after the actor update
+    returned: the workers finish writing the audit shards before update_actor returns."""
+    cfg = _DRIVER["installed"]
+    if cfg is None or not cfg["loop_audit"]:
+        return
+    audit = cfg["loop_audit"]
+    _DRIVER["audit"] = _Job(finalize_pending, audit["dir"], batch, cfg["correct_threshold"],
+                            audit["save_tokens"])
+
+
+def _collect(name):
+    """The result of this step's background job ``name``, or None if none was started (verl
+    passes the batch of _update_actor to compute_data_metrics)."""
+    job, _DRIVER[name] = _DRIVER[name], None
+    return None if job is None else job.result()
+
+
 def install_driver_metrics(decode=None, extract_answer=None, correct_threshold: float = 0.5,
                            loop_audit: Optional[dict] = None):
     """Wrap ``verl.trainer.ppo.metric_utils.compute_data_metrics`` to add reasoning metrics.
@@ -158,12 +219,21 @@ def install_driver_metrics(decode=None, extract_answer=None, correct_threshold: 
 
     def compute_data_metrics(batch, use_critic: bool = True):
         metrics = original(batch=batch, use_critic=use_critic)
-        metrics.update(batch_reasoning_metrics(batch, decode, extract_answer, correct_threshold))
+        reasoning = _collect("reasoning")
+        if reasoning is None:
+            reasoning = batch_reasoning_metrics(batch, decode, extract_answer, correct_threshold)
+        metrics.update(reasoning)
         if loop_audit:
-            metrics.update(finalize_pending(loop_audit["dir"], batch, correct_threshold,
-                                            loop_audit["save_tokens"]))
+            audit = _collect("audit")
+            if audit is None:
+                audit = finalize_pending(loop_audit["dir"], batch, correct_threshold,
+                                         loop_audit["save_tokens"])
+            metrics.update(audit)
         return metrics
 
+    _DRIVER.update(installed=dict(decode=decode, extract_answer=extract_answer,
+                                  correct_threshold=correct_threshold, loop_audit=loop_audit),
+                   reasoning=None, audit=None)
     compute_data_metrics._rltt_reasoning_wrapped = True
     metric_utils.compute_data_metrics = compute_data_metrics
     return original

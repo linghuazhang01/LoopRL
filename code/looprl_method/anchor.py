@@ -186,3 +186,112 @@ def save_engine_as_model_dir(engine, source_dir: str, out_dir: str,
             engine.to("cpu", model=True, optimizer=False, grad=False)
     if distributed:
         dist.barrier()
+
+
+FLAT_PARAM_LAYOUT = ("_fqns", "_shapes", "_numels", "_shard_param_infos")
+
+
+def _layout(param):
+    """Name-independent layout of one (possibly FSDP flat) parameter, for comparing engines."""
+    # a DTensor (FSDP2) also needs the same placements for a local-shard copy to be meaningful
+    out = [tuple(param.shape), str(param.dtype), repr(getattr(param, "placements", None))]
+    for name in FLAT_PARAM_LAYOUT:
+        value = getattr(param, name, None)
+        out.append(repr(value) if value is not None else None)
+    return tuple(out)
+
+
+def same_layout(source_params, target_params) -> bool:
+    """Whether two ``named_parameters`` lists hold the same parameters in the same local shards
+    (names, shapes, dtypes and, for FSDP flat parameters, their FQNs, shapes and shard info)."""
+    if len(source_params) != len(target_params):
+        return False
+    return all(a_name == b_name and _layout(a) == _layout(b)
+               for (a_name, a), (b_name, b) in zip(source_params, target_params))
+
+
+def fsdp_handles(module):
+    """The FSDP1 flat-parameter handles of ``module`` in module order, or None if it is not
+    FSDP1-wrapped (plain modules in tests; FSDP2 has no handles)."""
+    try:
+        from torch.distributed.fsdp import FullyShardedDataParallel
+    except ImportError:
+        return None
+    modules = FullyShardedDataParallel.fsdp_modules(module)
+    if not modules:
+        return None
+    return [m._handle for m in modules if getattr(m, "_handle", None) is not None]
+
+
+def _sharded_storage(handle):
+    """The handle's full-precision local shard: what the optimizer updates and what the next
+    unshard all-gathers from (pinned CPU memory under parameter offload)."""
+    flat = handle.flat_param
+    if not handle.uses_sharded_strategy:
+        return flat
+    # set by FSDP's lazy init (first forward); before it the flat parameter is the shard
+    return getattr(flat, "_local_shard", flat.data)
+
+
+def _handle_layout(handle):
+    return (handle.uses_sharded_strategy, _layout(handle.flat_param),
+            tuple(_sharded_storage(handle).shape), str(_sharded_storage(handle).dtype))
+
+
+def _free_gathered(handle):
+    """Drop a gathered full parameter that FSDP kept from the last forward (the root unit after a
+    no-grad forward: torch's _post_forward_reshard does not free it, and verl's eval context
+    reshards only when fsdp_size > 1), so the next forward all-gathers the new shard."""
+    if handle.uses_sharded_strategy and not handle.needs_unshard():
+        handle.reshard(True)
+        handle.post_reshard()
+        handle._prefetched = False
+
+
+def copy_engine_weights(source, target) -> bool:
+    """Collective: copy every rank's local shard of ``source``'s parameters into ``target``.
+
+    The refreshed OPD anchor is the actor's current float32 master weights; the teacher engine is
+    built from the same model, wrap policy and mesh (``anchor_worker_config`` changes only
+    forward_only, the dtype to float32 and the parameter offload), so each rank can copy its own
+    shard: the same values the rebuilt engine would load from the anchor directory, without
+    tearing the engine down and reading the directory back.
+
+    For FSDP1 the copy goes into each handle's ``_local_shard`` (independent of whether a full
+    parameter is currently gathered and of ``use_orig_params``), and any full parameter the
+    teacher still holds from its last forward is freed. Returns False and copies nothing, on
+    every rank, unless every rank's layouts match (the caller then rebuilds the engine).
+    """
+    import torch
+    import torch.distributed as dist
+
+    src_handles, dst_handles = fsdp_handles(source.module), fsdp_handles(target.module)
+    if src_handles is not None and dst_handles is not None:
+        pairs = [(_sharded_storage(a), _sharded_storage(b))
+                 for a, b in zip(src_handles, dst_handles)]
+        ok = (len(src_handles) == len(dst_handles)
+              and all(_handle_layout(a) == _handle_layout(b)
+                      for a, b in zip(src_handles, dst_handles)))
+    elif src_handles is None and dst_handles is None:
+        src = list(source.module.named_parameters())
+        dst = list(target.module.named_parameters())
+        pairs = [(a.data, b.data) for (_, a), (_, b) in zip(src, dst)]
+        ok = same_layout(src, dst)
+    else:
+        pairs, ok = [], False
+    if dist.is_available() and dist.is_initialized():
+        # nccl (or verl's "cpu:gloo,cuda:nccl") reduces CUDA tensors; gloo CPU tensors
+        use_cuda = torch.cuda.is_available() and "nccl" in str(dist.get_backend())
+        device = (torch.device("cuda", torch.cuda.current_device()) if use_cuda
+                  else torch.device("cpu"))
+        flag = torch.tensor([1 if ok else 0], device=device)
+        dist.all_reduce(flag, op=dist.ReduceOp.MIN)
+        ok = bool(flag.item())
+    if not ok:
+        return False
+    with torch.no_grad():
+        for a, b in pairs:
+            b.copy_(a)
+        for handle in dst_handles or ():
+            _free_gathered(handle)
+    return True

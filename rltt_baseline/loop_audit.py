@@ -501,7 +501,10 @@ def finalize_step(step_dir: Path, rows: Dict[str, List[dict]], save_tokens: bool
                "temperature": temperature, "unmatched_responses": unmatched,
                "last_loop_log_prob_gap": gap, "errors": errors, "metrics": stats,
                "metrics_by_correct": split_stats}
-    (step_dir / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
+    # written under another name and renamed: a step with summary.json is never finalized
+    # again, so a summary cut off by a crash must not appear under that name
+    (step_dir / "summary.partial").write_text(json.dumps(summary, indent=1) + "\n")
+    (step_dir / "summary.partial").rename(step_dir / "summary.json")
     if not save_tokens:
         for shard in shards:
             shard.unlink()

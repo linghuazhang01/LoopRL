@@ -102,6 +102,7 @@ class OuroForCausalLM(_OfficialOuroForCausalLM):
         exit_at_step: Optional[int] = None,
         exit_threshold: Optional[float] = None,
         return_per_loop_log_probs: bool = False,
+        per_loop_grad: str = "all",
         return_per_loop_logits: bool = False,
         return_exit_pdf: bool = False,
         log_prob_labels: Optional[torch.LongTensor] = None,
@@ -176,6 +177,7 @@ class OuroForCausalLM(_OfficialOuroForCausalLM):
                 temperature=log_prob_temperature,
                 chunk_size=getattr(self.config, "rltt_logprob_chunk_size", None),
                 checkpoint_chunks=getattr(self.config, "rltt_logprob_checkpoint", False),
+                grad_loops=per_loop_grad,
             )
         if return_per_loop_logits:
             per_loop_logits = [self.lm_head(hidden) for hidden in hidden_states_list]

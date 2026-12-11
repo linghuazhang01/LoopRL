@@ -471,6 +471,38 @@ remove-padding 关闭时 32768 token 的动态 micro-batch 会 pad 到约 5–8 
   `TRITON_PTXAS_PATH`，用 Triton 自带的 ptxas，因为 CUDA 13 的 ptxas 生成的代码需要驱动 ≥ 580）。评测协议的
   `gpu_memory_utilization` 0.85 不变，80 GB 上 KV 放不下全部并发时 vLLM 会重算抢占，只影响速度。
 
+### 只改实现的提速（2026-12-11）
+
+下面六项只改实现：loss、梯度、采样、日志指标的数值、checkpoint 内容和续训行为都不变，也不动任何配置键。
+依据是速度审计（run `tpw90n1q` 每步 868 s：生成 558 s、update_actor 157 s、old_log_prob 115 s、
+保存 checkpoint 约 20–27 s、计时器外 driver 约 25 s）。各项收益都是估算，要用 smoke run 的
+`timing_s/*` 和 wandb 的步间隔确认。
+
+| 改动 | 位置 | 预计每步节省 |
+|---|---|---|
+| driver 端 `reasoning/*` 在 actor 更新时、逐轮审计汇总在更新后（与保存 checkpoint、权重同步并行）放到后台线程；`compute_data_metrics` 只取结果 | `metrics.py`、`verl09_launcher.LoopRLTrainer._update_actor` | 18–22 s |
+| checkpoint 里 rank 0 的 `huggingface/` 权重导出放到后台线程；下一次保存前、`fit` 结束后等它写完（续训只读分片的 model / optim / extra，不读 `huggingface/`） | `engine_utils.deferred_hf_export`、`OuroFSDPEngine.save_checkpoint` | 写盘那部分，估计 12–20 s |
+| 逐轮审计分片在后台压缩写盘，worker 在 `update_actor` 返回前等它写完 | `verl09_audit.NativeLoopAudit`、`verl09_workers.update_actor` | 5–8 s |
+| 只读最后一轮的 loss（GRPO、OPD）训练前向时第 1–3 轮在 `no_grad` 下算（extrap 全部轮都是），并且分块重算路径每块只调一次 `lm_head` | `rltt_per_loop.per_loop_token_stats(grad_loops)`、`verl09_engine` | B200 几秒并空出约 19 GB 峰值显存；H800 5–10 s |
+| 冻结 / 刷新 OPD 老师引擎只算 LoopCD log-prob，不再算用不到的逐轮 log-prob 和熵 | `verl09_engine` | 2–6 s |
+| 刷新锚：锚目录照常同步写（续训用），老师引擎直接拷入 actor 的本地分片，不再销毁重建、从磁盘读回；两边布局不一致时自动退回重建 | `anchor.copy_engine_weights`、`verl09_workers.refresh_opd_anchor` | 每次刷新 40–100 s |
+
+- 第 4 项需要**用 `prepare_model` 重建 `LOOPRL_MODEL_DIR`**（模型目录里的 `rltt_per_loop.py` /
+  `modeling_ouro.py` 是拷贝）。旧目录照常能跑，只是没有这项提速，启动时会警告一次。重建后
+  计算与旧目录相同，但按惯例实验记录里写明用的是哪个模型目录。
+- PLC 和原作 RLTT 的 loss 要对每一轮求导，第 4 项对它们不生效。
+- 后台写失败会在下一次保存或 `fit` 结束时报错停止，和同步写失败一样；后台的审计写失败照旧写
+  `error_rank*.txt`，不停训练。`fit` 出错退出时只等 rank 0 的导出，最多 600 s（其他卡可能卡在失败那一步的集合通信里，不能等它们），然后照常抛出原来的错误。训练进行中，最新那个 checkpoint
+  的 `huggingface/` 可能还没写完：导出写完后会在目录里放 `LOOPRL_EXPORT_COMPLETE`（只多这一个文件，
+  权重文件不变），读它（评测、探针）前先看这个文件在不在；没有就说明导出没写完或被崩溃打断，
+  可以用分片 checkpoint 重新导出。
+- 刷新锚的分片拷贝写进每个 FSDP 句柄的 `_local_shard`，再释放老师上次前向留下的已聚合参数
+  （FSDP1 在无梯度前向后不释放根单元，verl 的 eval 上下文只在 `fsdp_size > 1` 时 reshard），
+  所以下一次前向用的就是新锚；两卡 gloo 测试检查它与从新权重重建的老师输出逐位相同。
+- 测试：`tests/test_speedups.py`（数值与梯度逐位相同、autocast 下 `lm_head` 梯度不丢、`lm_head`
+  调用次数、后台写的等待与报错和完成标记、driver 指标与同步计算相同、两卡 FSDP1 上的分片拷贝和布局检查）。GPU 端（FSDP 分片拷贝、verl 调度、后台导出）
+  只能在训练环境验证。
+
 ### decode_last rollout（可选，默认关闭）
 
 `rollout.kv_layout=decode_last` 让 rollout 采用 Ouro 论文 §5.4.2 的 “last-step reuse”：

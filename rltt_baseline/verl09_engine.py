@@ -1,4 +1,5 @@
 """Padded Ouro engine registered alongside verl's native FSDP backends."""
+import warnings
 from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import replace
@@ -9,6 +10,13 @@ from verl.utils.device import get_device_id
 from verl.workers.engine import EngineRegistry
 from verl.workers.engine.fsdp.transformer_impl import FSDPEngineWithLMHead
 from verl.workers.engine_workers import TrainingWorker
+
+from rltt_baseline.engine_utils import (
+    PER_LOOP_GRAD,
+    BackgroundWrites,
+    deferred_hf_export,
+    model_accepts,
+)
 
 
 def to_nested_output(value, lengths):
@@ -28,6 +36,20 @@ class OuroFSDPEngine(FSDPEngineWithLMHead):
         finally:
             self.model_config = original
 
+    def save_checkpoint(self, local_path, hdfs_path=None, global_step=0, max_ckpt_to_keep=None,
+                        **kwargs):
+        # the previous export must be on disk before verl rotates old checkpoints
+        writes = self.__dict__.setdefault("_looprl_checkpoint_writes", BackgroundWrites())
+        writes.wait()
+        with deferred_hf_export(writes):
+            return super().save_checkpoint(local_path, hdfs_path=hdfs_path, global_step=global_step,
+                                           max_ckpt_to_keep=max_ckpt_to_keep, **kwargs)
+
+    def wait_for_checkpoint_writes(self):
+        writes = self.__dict__.get("_looprl_checkpoint_writes")
+        if writes is not None:
+            writes.wait()
+
     def forward_step(self, micro_batch, loss_function, forward_only):
         if self.ulysses_sequence_parallel_size != 1:
             raise ValueError("Ouro padded engine requires ulysses_sequence_parallel_size=1")
@@ -45,9 +67,27 @@ class OuroFSDPEngine(FSDPEngineWithLMHead):
         settings = getattr(self, "looprl_settings", {})
         plc_cfg = settings.get("plc", {})
         kd = settings.get("method") == "plc" and plc_cfg.get("loop_loss") == "kd" and not forward_only
-        kwargs = dict(return_per_loop_log_probs=True,
+        # OPD sampled / k2: the frozen teacher engine computes the base model's LoopCD log-probs;
+        # with opd.teacher=online the actor's own compute_log_prob pass (forward-only, at the
+        # rollout parameters) computes the current model's instead
+        frozen_teacher = (settings.get("method") == "opd"
+                          and getattr(self, "looprl_opd_teacher", False))
+        # the teacher's per-loop log-probs and entropies are never read (verl09_workers keeps only
+        # teacher_log_probs), so it computes only the LoopCD log-probs
+        kwargs = dict(return_per_loop_log_probs=not frozen_teacher,
                       return_exit_pdf=settings.get("loop_weighting") == "exit_pdf",
-                      log_prob_labels=labels, log_prob_temperature=float(temperature), use_cache=False)
+                      log_prob_labels=labels, log_prob_temperature=float(temperature),
+                      use_cache=False)
+        grad_loops = PER_LOOP_GRAD.get(settings.get("method", "grpo"))
+        if grad_loops is not None and not forward_only:
+            if getattr(self, "_looprl_per_loop_grad", None) is None:
+                self._looprl_per_loop_grad = model_accepts(self.module, "per_loop_grad")
+                if not self._looprl_per_loop_grad:
+                    warnings.warn("the model directory predates per_loop_grad: every loop's "
+                                  "log-probs keep grad (same loss, more memory and time); rebuild "
+                                  "LOOPRL_MODEL_DIR with rltt_baseline.prepare_model", stacklevel=2)
+            if self._looprl_per_loop_grad:
+                kwargs["per_loop_grad"] = grad_loops
         if kd:
             kwargs.update(return_loop_kd=True, loop_kd_divergence=plc_cfg.get("kd_divergence", "forward"),
                           loop_kd_window=ids.shape[1] - 1)
@@ -55,11 +95,6 @@ class OuroFSDPEngine(FSDPEngineWithLMHead):
         if extrap:
             from rltt_baseline.extrap import ExtrapSettings
             kwargs.update(ExtrapSettings.from_mapping(settings.get("extrap")).model_kwargs())
-        # OPD sampled / k2: the frozen teacher engine computes the base model's LoopCD log-probs;
-        # with opd.teacher=online the actor's own compute_log_prob pass (forward-only, at the
-        # rollout parameters) computes the current model's instead
-        frozen_teacher = (settings.get("method") == "opd"
-                          and getattr(self, "looprl_opd_teacher", False))
         if frozen_teacher and not forward_only:
             raise ValueError("the OPD teacher engine is forward-only")
         teacher = frozen_teacher
@@ -103,10 +138,13 @@ class OuroFSDPEngine(FSDPEngineWithLMHead):
             finally:
                 if handle is not None:
                     handle.remove()
-            dense = {"per_loop_log_probs": torch.stack(raw.per_loop_log_probs, -1).float(),
-                     "per_loop_entropies": torch.stack(raw.per_loop_entropies, -1).float()}
-            dense["log_probs"] = dense["per_loop_log_probs"][..., -1]
-            dense["entropy"] = dense["per_loop_entropies"][..., -1]
+            if frozen_teacher:
+                dense = {}
+            else:
+                dense = {"per_loop_log_probs": torch.stack(raw.per_loop_log_probs, -1).float(),
+                         "per_loop_entropies": torch.stack(raw.per_loop_entropies, -1).float()}
+                dense["log_probs"] = dense["per_loop_log_probs"][..., -1]
+                dense["entropy"] = dense["per_loop_entropies"][..., -1]
             if extrap:
                 # EP-GRPO: the policy (and old_log_probs) is the extrapolated LoopCD policy
                 dense["log_probs"] = raw.extrap["log_probs"].float()

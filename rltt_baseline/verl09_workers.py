@@ -113,11 +113,19 @@ class LoopRLActorRolloutRefWorker(ActorRolloutRefWorker):
         Rank 0 writes the actor's full state dict to ``path`` as a model directory
         (``looprl_method.anchor``), then every rank rebuilds the teacher engine from it.
         """
-        from looprl_method.anchor import save_engine_as_model_dir
+        from looprl_method.anchor import copy_engine_weights, save_engine_as_model_dir
 
         source = self.actor.config.model_config.local_path
+        # the directory is what a resumed run loads (load_opd_anchor), so it is always written
         save_engine_as_model_dir(self.actor.engine, source, path)
-        self._replace_opd_teacher(path)
+        if self.initial_anchor is None or self.looprl_settings.get("method") != "opd":
+            raise RuntimeError("only an OPD run with a teacher engine can move its anchor")
+        # the teacher takes the actor's shards in place (the same float32 values it would load
+        # from the directory); rebuilt from the directory only if the layouts differ
+        if not copy_engine_weights(self.actor.engine, self.initial_anchor.engine):
+            print("[looprl] refresh: teacher and actor layouts differ, rebuilding the teacher "
+                  "engine from the anchor directory", flush=True)
+            self._replace_opd_teacher(path)
         return path
 
     @register(dispatch_mode=Dispatch.ONE_TO_ALL)
@@ -146,6 +154,24 @@ class LoopRLActorRolloutRefWorker(ActorRolloutRefWorker):
                 else:
                     output["init_log_probs_loops"] = anchor["per_loop_log_probs"]
         return output.cpu() if output is not None else None
+
+    @register(dispatch_mode=Dispatch.ONE_TO_ALL, blocking=False)
+    def wait_for_checkpoint_writes(self):
+        """Join the background ``huggingface/`` export of the last checkpoint (verl09_engine).
+        Non-blocking: the driver gets one ObjectRef per rank (only rank 0 has an export)."""
+        if self._is_actor:
+            self.actor.engine.wait_for_checkpoint_writes()
+
+    @register(dispatch_mode=make_nd_compute_dataproto_dispatch_fn(mesh_name="actor"))
+    def update_actor(self, data):
+        try:
+            return super().update_actor(data)
+        finally:
+            # the loop-audit shard of this step's compute_log_prob is written in the background
+            # (verl09_audit); it must be complete before the driver finalizes the step
+            audit = getattr(self.actor.engine, "looprl_audit", None)
+            if audit is not None:
+                audit.flush()
 
     @register(dispatch_mode=make_nd_compute_dataproto_dispatch_fn(mesh_name="ref"))
     def compute_ref_log_prob(self, data):

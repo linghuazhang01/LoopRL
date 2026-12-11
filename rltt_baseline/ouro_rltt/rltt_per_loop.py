@@ -5,6 +5,7 @@ copied next to ``modeling_ouro.py`` into the RLTT model directory and imported w
 relative import by the Hugging Face dynamic module loader.
 """
 
+from contextlib import nullcontext
 from typing import Dict, List, Optional, Sequence, Tuple
 
 import torch
@@ -44,6 +45,17 @@ def _entropy_from_logits(logits: torch.Tensor) -> torch.Tensor:
     return -(log_p.exp() * log_p).sum(-1)
 
 
+def _chunk_log_prob_entropy(hidden, labels, lm_head, temperature):
+    """``_chunk_log_prob`` plus the entropy from the same logits (no grad), so a checkpointed
+    chunk calls ``lm_head`` once in forward instead of a second time for the entropy."""
+    logits = lm_head(hidden).float() / temperature
+    picked = logits.gather(-1, labels.unsqueeze(-1)).squeeze(-1)
+    return picked - torch.logsumexp(logits, dim=-1), _entropy_from_logits(logits.detach())
+
+
+GRAD_LOOPS = ("all", "last", "none")
+
+
 def per_loop_token_stats(
     hidden_states_list: Sequence[torch.Tensor],
     lm_head: torch.nn.Module,
@@ -51,6 +63,7 @@ def per_loop_token_stats(
     temperature: float = 1.0,
     chunk_size: Optional[int] = None,
     checkpoint_chunks: bool = False,
+    grad_loops: str = "all",
 ) -> Tuple[List[torch.Tensor], List[torch.Tensor]]:
     """Log P^(t)(labels) and entropy of P^(t) for every loop t, per position.
 
@@ -60,6 +73,11 @@ def per_loop_token_stats(
         chunk_size: positions per chunk along S; ``None`` or <= 0 means one chunk.
         checkpoint_chunks: recompute logits in backward instead of storing them, so only
             the hidden chunk is kept per chunk. Only applies when grad is enabled.
+        grad_loops: which loops' log-probs carry grad when grad is enabled: ``all``, ``last``
+            (losses that read only the last loop: GRPO, OPD) or ``none`` (EP-GRPO, whose loss
+            reads the extrapolated policy). The other loops are computed under ``no_grad``, so
+            autograd keeps neither their logits nor a zero-gradient backward through their
+            ``lm_head``; values are the same either way.
 
     Returns:
         (log_probs, entropies): two lists of T float32 tensors (B, S). Log-probs carry grad
@@ -67,28 +85,37 @@ def per_loop_token_stats(
     """
     if temperature <= 0:
         raise ValueError(f"temperature must be positive, got {temperature}")
+    if grad_loops not in GRAD_LOOPS:
+        raise ValueError(f"grad_loops must be one of {GRAD_LOOPS}, got {grad_loops!r}")
     seq_len = labels.shape[1]
     step = seq_len if not chunk_size or chunk_size <= 0 else min(int(chunk_size), seq_len)
     labels = labels.long()
     log_probs: List[torch.Tensor] = []
     entropies: List[torch.Tensor] = []
-    for hidden in hidden_states_list:
+    loops = len(hidden_states_list)
+    for index, hidden in enumerate(hidden_states_list):
+        needs_grad = grad_loops == "all" or (grad_loops == "last" and index == loops - 1)
         lp_parts, ent_parts = [], []
-        for start in range(0, seq_len, step):
-            h = hidden[:, start:start + step]
-            y = labels[:, start:start + step]
-            use_ckpt = checkpoint_chunks and torch.is_grad_enabled() and h.requires_grad
-            if use_ckpt:
-                lp = checkpoint(_chunk_log_prob, h, y, lm_head, temperature, use_reentrant=False)
-                with torch.no_grad():
-                    ent = _entropy_from_logits(lm_head(h).float() / temperature)
-            else:
-                logits = lm_head(h).float() / temperature
-                lp = logits.gather(-1, y.unsqueeze(-1)).squeeze(-1) - torch.logsumexp(logits, -1)
-                ent = _entropy_from_logits(logits.detach())
-                del logits
-            lp_parts.append(lp)
-            ent_parts.append(ent)
+        with nullcontext() if needs_grad else torch.no_grad():
+            for start in range(0, seq_len, step):
+                h = hidden[:, start:start + step]
+                y = labels[:, start:start + step]
+                use_ckpt = checkpoint_chunks and torch.is_grad_enabled() and h.requires_grad
+                if use_ckpt:
+                    lp, ent = checkpoint(_chunk_log_prob_entropy, h, y, lm_head, temperature,
+                                         use_reentrant=False)
+                else:
+                    logits = lm_head(h).float() / temperature
+                    lp = (logits.gather(-1, y.unsqueeze(-1)).squeeze(-1)
+                          - torch.logsumexp(logits, -1))
+                    ent = _entropy_from_logits(logits.detach())
+                    del logits
+                lp_parts.append(lp)
+                ent_parts.append(ent)
+        if not needs_grad:
+            # an autocast weight cast made under no_grad must not be reused by a later call that
+            # needs grad (torch < 2.11 caches it; FSDP's flat-parameter views are never cached)
+            torch.clear_autocast_cache()
         log_probs.append(torch.cat(lp_parts, dim=1))
         entropies.append(torch.cat(ent_parts, dim=1))
     return log_probs, entropies

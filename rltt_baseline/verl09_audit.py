@@ -1,11 +1,17 @@
-"""Native engine audit: reuse the legacy statistics and persistent shard format."""
+"""Native engine audit: reuse the legacy statistics and persistent shard format.
+
+The shard of a step is compressed and written in a background thread (``end``), so the
+compression does not hold up the rest of ``compute_log_prob`` (the OPD teacher pass) on every
+rank; the worker joins it in ``update_actor`` (``flush``), before the driver reads the shards.
+"""
+import threading
 from pathlib import Path
 
 import numpy as np
 import torch
 
 from rltt_baseline import plc
-from rltt_baseline.loop_audit import LoopAudit, distribution_stats, row_key
+from rltt_baseline.loop_audit import LoopAudit, distribution_stats, row_key, step_dir_name
 from rltt_baseline.ouro_rltt.rltt_per_loop import exit_pdf_from_gates
 
 
@@ -29,8 +35,38 @@ class NativeLoopAudit(LoopAudit):
         self.plc_settings = plc.PLCSettings.from_mapping(settings.get("plc", {})) if settings.get("method") == "plc" else None
         self._active = False
         self._records, self._error = [], None
+        self._writer = None
+
+    def flush(self):
+        """Wait for the background shard write of the previous ``end`` (if any)."""
+        writer, self._writer = self._writer, None
+        if writer is not None:
+            writer.join()
+
+    def _write_in_background(self, step):
+        # _write reads the step's records from the instance: give the thread its own view, built
+        # here on the caller's thread, so the next begin() cannot change them under it
+        view = object.__new__(type(self))
+        view.__dict__.update(self.__dict__)
+        view._writer = None
+        self._records = []
+
+        def run():
+            try:
+                view._write(step)
+            except Exception as exc:  # the audit must not stop training
+                try:
+                    step_dir = self.directory / step_dir_name(step)
+                    step_dir.mkdir(parents=True, exist_ok=True)
+                    (step_dir / f"error_rank{self.rank:02d}.txt").write_text(repr(exc))
+                except Exception:
+                    pass
+
+        self._writer = threading.Thread(target=run, name=f"loop-audit-step{step}", daemon=False)
+        self._writer.start()
 
     def begin(self, data):
+        self.flush()
         from verl.utils import tensordict_utils as tu
         step = tu.get(data, "global_steps", None)
         if step is None or int(step) < 1:
@@ -42,7 +78,7 @@ class NativeLoopAudit(LoopAudit):
 
     def end(self):
         if self._active:
-            self._write(self.step)
+            self._write_in_background(self.step)
         self._active = False
 
     def hook(self, data, inputs):

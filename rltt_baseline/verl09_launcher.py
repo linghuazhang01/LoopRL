@@ -77,6 +77,9 @@ def build_native_config(legacy, args, config_dir=None):
     OmegaConf.resolve(native)
     return native
 
+# after a failed fit: how long the driver waits for rank 0's background huggingface/ export
+EXPORT_WAIT_ON_ERROR_S = 600
+
 
 def run(config):
     """Run the native trainer with the LoopRL engine worker role mapping."""
@@ -100,6 +103,41 @@ def run(config):
 
     # audit.advantage_tokens reads the batch _update_actor receives (after the advantages)
     class LoopRLTrainer(AdvantageAuditTrainerMixin, RefreshTrainerMixin, RayPPOTrainer):
+        def fit(self):
+            # the last checkpoint's huggingface/ export runs in the background on rank 0
+            # (engine_utils.deferred_hf_export): finish it before Ray tears the workers down
+            try:
+                result = super().fit()
+            except BaseException:
+                # fit failed: give rank 0's export a bounded wait and re-raise fit's own error.
+                # Only rank 0 is waited on, with a timeout: other ranks may be stuck in a
+                # collective of the failed step and would never answer.
+                try:
+                    refs = self.actor_rollout_wg.wait_for_checkpoint_writes()
+                    ready, _ = ray.wait(list(refs)[:1], timeout=EXPORT_WAIT_ON_ERROR_S)
+                    if ready:
+                        ray.get(ready)
+                    else:
+                        print("[looprl] the last checkpoint's huggingface/ export did not "
+                              f"finish within {EXPORT_WAIT_ON_ERROR_S} s (no "
+                              "LOOPRL_EXPORT_COMPLETE marker)", flush=True)
+                except Exception as exc:
+                    print(f"[looprl] waiting for the checkpoint export failed: {exc!r}",
+                          flush=True)
+                raise
+            ray.get(list(self.actor_rollout_wg.wait_for_checkpoint_writes()))
+            return result
+
+        def _update_actor(self, batch, *args, **kwargs):
+            # driver metrics off the critical path (rltt_baseline.metrics): reasoning/* while the
+            # actor updates; the loop-audit finalize once update_actor has returned (the workers
+            # finish writing the audit shards inside it), during the checkpoint and weight sync
+            from rltt_baseline import metrics as driver_metrics
+            driver_metrics.start_reasoning_metrics(batch)
+            output = super()._update_actor(batch, *args, **kwargs)
+            driver_metrics.start_loop_audit_finalize(batch)
+            return output
+
         def _compute_old_log_prob(self, batch):
             # opd.teacher=refresh: a refresh scheduled by the previous step (or the anchor of a
             # resumed run) moves the teacher before this step's teacher log-probs
