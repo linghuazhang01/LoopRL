@@ -51,6 +51,9 @@ What this adds around the vendor script (whose files are not modified; located b
     frozen initial model's LoopCD policy (``opd.teacher=online``: the current model's own,
     stop-gradient) on its own rollouts (``looprl_method.opd``). Only the
     verl 0.9.1 engine path implements it: a verl 0.6.1 launch stops after the dry-run.
+18. ``--hardware h800`` (or ``LOOPRL_HARDWARE=h800``) puts the memory settings of an 80 GB GPU in
+    front of the command-line overrides (``rltt_baseline.hardware``); the resolved config reports
+    the profile, its overrides and the visible GPUs (``nvidia-smi``) under ``hardware``.
 
 GRPO safety: the vendor ``grpo_train.py`` edits ``<model>/modeling_ouro.py`` in place to drop
 ``@check_model_inputs``. The launcher therefore refuses a model directory whose
@@ -100,6 +103,9 @@ from rltt_baseline.config import (
     wandb_key_problem,
     wandb_key_status,
 )
+from rltt_baseline.hardware import DEFAULT as DEFAULT_HARDWARE
+from rltt_baseline.hardware import PROFILES as HARDWARE_PROFILES
+from rltt_baseline.hardware import hardware_report, profile_overrides, query_gpus
 from rltt_baseline.paths import CODE_DIR, SRC_DIR, rltt_source_dir
 from rltt_baseline.runtime_compat import require_legacy_trainer, runtime_status
 
@@ -258,6 +264,9 @@ def main(argv=None) -> int:
     parser.add_argument("--config", required=True, help="YAML config path")
     parser.add_argument("--dry-run", action="store_true",
                         help="resolve and print the configuration, then exit without training")
+    parser.add_argument("--hardware", choices=sorted(HARDWARE_PROFILES), default=None,
+                        help="memory profile (rltt_baseline.hardware); default: $LOOPRL_HARDWARE "
+                             f"or {DEFAULT_HARDWARE!r} (the configs as written, tuned on B200)")
     parser.add_argument("overrides", nargs="*", help="OmegaConf dot-list overrides")
     opts = parser.parse_args(argv)
 
@@ -265,7 +274,13 @@ def main(argv=None) -> int:
     # existing variables win, and only the names are reported
     env_file = env_file_path(os.environ, SRC_DIR)
     env_file_keys = load_env_file(env_file, os.environ)
-    cfg = load_config(opts.config, opts.overrides)
+    # after env.local, like every other LOOPRL_* variable
+    hardware_name = opts.hardware or os.environ.get("LOOPRL_HARDWARE") or DEFAULT_HARDWARE
+    if hardware_name not in HARDWARE_PROFILES:
+        parser.error(f"LOOPRL_HARDWARE={hardware_name!r}: "
+                     f"choose one of {sorted(HARDWARE_PROFILES)}")
+    # the hardware profile first, so an explicit command-line override still wins
+    cfg = load_config(opts.config, profile_overrides(hardware_name) + list(opts.overrides))
     setup_paths(cfg.trainer)
     vendor = importlib.import_module(TRAINER_MODULES[cfg.trainer][1])  # sets HF_*_OFFLINE=1
 
@@ -288,9 +303,13 @@ def main(argv=None) -> int:
     train_check = train_file_check(args.train_file)
     violations = policy_violations(cfg, args, overrides, train_check)
 
+    file_args = OmegaConf.load(opts.config).get("args") or {}
+    hardware = hardware_report(hardware_name, agg.row_normalized, query_gpus(),
+                               budget=args.ppo_max_token_len,
+                               config_budget=file_args.get("ppo_max_token_len"))
     runtime = runtime_status()
     native_config = None
-    if runtime["installed"]["verl"] == "0.9.1":
+    if (runtime["installed"]["verl"] or "").split("+", 1)[0] == "0.9.1":
         if not runtime["target_versions_match"]:
             raise RuntimeError("verl 0.9.1 requires the pinned LoopRL target runtime tuple")
         from rltt_baseline.verl09_launcher import build_native_config
@@ -314,6 +333,7 @@ def main(argv=None) -> int:
         "trainer": cfg.trainer,
         "config_file": str(Path(opts.config).resolve()),
         "cli_overrides": list(opts.overrides),
+        "hardware": hardware,
         "config": OmegaConf.to_container(cfg, resolve=True),
         "vendor_args": vars(args),
         "env": env,
@@ -331,6 +351,8 @@ def main(argv=None) -> int:
         print(json.dumps(resolved, indent=2, default=str))
         return 0
 
+    for warning in hardware["warnings"]:
+        print(f"warning: {warning}", file=sys.stderr)
     key_problem = wandb_key_problem(cfg, os.environ, env_file)
     problems = violations + ([key_problem] if key_problem else [])
     if problems:

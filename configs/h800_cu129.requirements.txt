@@ -1,0 +1,28 @@
+# 8x H800 (Hopper sm_90) on a host whose NVIDIA driver is older than 580 (CUDA 13.0 needs >= 580).
+# Same versions as configs/b200.requirements.txt, CUDA 12.9 builds (vLLM 0.24.0 has no cu128 build).
+# Driver: >= 575.57.08 natively; R535 / R570 datacenter drivers with cuda-compat-12-9; 525-574
+# under CUDA minor-version compatibility (no PTX JIT; torch, vLLM and flash-attn carry sm_90 SASS).
+# With a driver >= 580 (or cuda-compat-13-0 on R535 / R570) use b200.requirements.txt instead:
+# the identical stack as the B200 runs.
+# Install with: bash scripts/setup_env.sh <venv> cu129
+# flash-attn and bitsandbytes are listed as the pinned versions; setup_env.sh installs flash-attn
+# in a second step (a source build against this torch, needs nvcc 12.x in CUDA_HOME).
+# vLLM's flashinfer-python dependency pulls a few CUDA 13 toolchain wheels (cuda-tile / nvcc / nvvm
+# 13.x); they are unused here, and FlashInfer JIT uses $CUDA_HOME, so keep CUDA_HOME on a 12.x toolkit.
+--extra-index-url https://download.pytorch.org/whl/cu129
+torch==2.11.0+cu129
+torchaudio==2.11.0+cu129
+torchvision==0.26.0+cu129
+flash-attn==2.8.3
+verl==0.9.1
+vllm @ https://github.com/vllm-project/vllm/releases/download/v0.24.0/vllm-0.24.0%2Bcu129-cp38-abi3-manylinux_2_28_x86_64.whl
+transformers==5.9.0
+bitsandbytes==0.49.0
+numpy>=2,<2.4
+pyarrow>=19
+math-verify==0.8.0
+omegaconf>=2.3
+pyyaml>=6
+wandb
+setuptools>=77,<81
+pytest>=8

@@ -1,3 +1,5 @@
+# CUDA 13.0 stack (driver >= 580): B200, and H800 with a driver >= 580 or cuda-compat-13-0.
+# Install with: bash scripts/setup_env.sh <venv> [cu130]   (flash-attn is built in a second step)
 --extra-index-url https://download.pytorch.org/whl/cu130
 torch==2.11.0+cu130
 torchaudio==2.11.0+cu130
@@ -6,6 +8,7 @@ flash-attn==2.8.3
 verl==0.9.1
 vllm==0.24.0
 transformers==5.9.0
+bitsandbytes==0.49.0  # AdamW8bit (vendor optim.optimizer_impl bitsandbytes.optim)
 numpy>=2,<2.4
 pyarrow>=19
 math-verify==0.8.0

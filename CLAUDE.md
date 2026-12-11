@@ -325,6 +325,23 @@ betas、weight decay、梯度裁剪、KL 系数、temperature、seed、vLLM 参�
   `config.json`，`grpo_train.py` 会改 `modeling_ouro.py`（launcher 拒绝官方目录以避免后者）。
   不要把 `LOOPRL_MODEL_DIR` 指向共享的官方模型目录。
 
+## 硬件：8×H800 用 `--hardware h800`（用户 2026-12-11 要求支持）
+
+- 配置按 180 GB B200 调；80 GB 的 H800 上用 `python -m rltt_baseline.launch --hardware h800`
+  （`run_train.sh` 里设 `LOOPRL_HARDWARE=h800`）。profile 在 `rltt_baseline/hardware.py`，五项覆盖排在命令行覆盖之前：
+  `rollout.free_cache_engine=true`、`model.override_config.rltt_logprob_checkpoint=true`、
+  `ppo_max_token_len` / `log_prob_max_token_len` 18432、`vllm_gpu_memory_utilization` 0.7。
+  它们不改训练目标：逐回答归一化的 loss（除原作 RLTT 外的所有方法）与切分无关；原作 RLTT
+  （`rltt_baseline*.yaml`）的 micro-batch token-mean 会变，按 micro-batch 平均的诊断指标（`rltt/loop_*_entropy`、
+  `opd/*`、`plc/*_per_loop`）也会变，dry-run 的 `hardware.notes` 按实际生效的 token 上限提示。
+  `LOOPRL_HARDWARE` 可以写在 `env.local` 里。
+- profile 是共享设置：同一对照组的 run 用同一个 profile；启动前按 `AGENTS.md` 规则 3 报告参数时，
+  把 dry-run 的 `hardware` 段（profile、覆盖、GPU）一起报告。yaml 不改，`MATCHED_GROUPS` 不受影响。
+- 环境：驱动 ≥ 580 用 `configs/b200.requirements.txt`（cu130，同一个栈）；更旧的驱动用
+  `bash scripts/setup_env.sh <venv> cu129`（`configs/h800_cu129.requirements.txt`，同版本的 CUDA 12.9 构建）。
+  两份依赖除 CUDA 构建外版本必须相同（`tests/test_hardware.py` 检查）。flash-attn 在第二步对已装 torch 编译。
+- H800 与 B200 的 vLLM 注意力后端不同（FA3 / FlashInfer），跨机器的曲线不逐位可比，实验记录写明 GPU 型号。
+
 ## 其他
 
 - 训练用 `bash scripts/run_train.sh <config> [overrides]`；它先跑 `--dry-run` 校验配置再启动。

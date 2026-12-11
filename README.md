@@ -91,9 +91,12 @@ W=/path/to/workdir        # venv、数据、模型、输出都放这里
 
 1. **环境**（需要 [uv](https://docs.astral.sh/uv/)；用 uv 管理的 CPython 3.12，自带 Triton 需要的 `Python.h`）：
    ```bash
-   bash scripts/setup_env.sh $W/.venv
+   bash scripts/setup_env.sh $W/.venv          # cu130：驱动 >= 580（B200；H800 驱动够新时也用它）
+   # bash scripts/setup_env.sh $W/.venv cu129  # H800 且驱动 < 580：同版本的 CUDA 12.9 构建
    export LOOPRL_VENV=$W/.venv
    ```
+   flash-attn 2.8.3 没有 torch 2.11 的 wheel，脚本在第二步对已装好的 torch 源码编译（需要
+   `$CUDA_HOME/bin/nvcc` 与 torch 同一个 CUDA 大版本），见下文“8×H800”一节。
 2. **数据**（当前实验用 14,684 条合并过滤训练集，按下文“过滤后的训练集”下载并校验；
    以下脚本准备上游源数据和 MATH-500，不会生成这份合并过滤集）：
    ```bash
@@ -399,6 +402,74 @@ PPO 代理目标学习，再加指向最后一轮的正向 KL 信赖域：
 `rollout`（`kv_layout: full | decode_last`，见下节）、`model`、`audit`、`plc`（见上节）。
 命令行覆盖示例：`args.learning_rate=2e-6 verl_overrides.trainer.save_freq=20 wandb.run_name=try1`。
 解析后的完整配置会保存到 `<output_dir>/rltt_baseline_config.yaml`。
+
+### 8×H800（Hopper sm_90，80 GB）
+
+代码本身不依赖 GPU 型号：所有固定版本的包都带 sm_90 内核，launcher 和训练路径里没有架构、fp8
+或 FlashInfer 的假设；vLLM 0.24.0 在 Hopper 上默认用 FLASH_ATTN（FlashAttention-3），decode_last
+支持这个后端。需要处理的是驱动、两个依赖和显存。
+
+**环境。** 先在节点上看驱动：`nvidia-smi --query-gpu=name,driver_version --format=csv`。
+
+| 驱动 | 用法 |
+|---|---|
+| ≥ 580 | `bash scripts/setup_env.sh $W/.venv`（cu130，与 B200 完全相同的栈，首选） |
+| R535 / R570 数据中心驱动 | 装 `cuda-compat-13-0`，`LD_LIBRARY_PATH` 加 `/usr/local/cuda-13.0/compat` 后同上（脚本据此放行驱动检查；训练时也要保留这个路径），或用 cu129 |
+| < 580 且不能装 compat 包 | `bash scripts/setup_env.sh $W/.venv cu129`（`configs/h800_cu129.requirements.txt`：torch 2.11.0+cu129、vLLM 0.24.0+cu129，其余版本相同；原生需驱动 ≥ 575.57，525–574 走 CUDA 小版本兼容） |
+
+- flash-attn 2.8.3 必须编译：verl 0.9.1 的训练前向默认 `attn_implementation=flash_attention_2`，
+  且 launcher 设了 HF 离线，transformers 无法下载替代内核。`setup_env.sh` 先装其余依赖，再用
+  `--no-build-isolation --no-cache` 对已装 torch 编译 flash-attn（`FLASH_ATTN_CUDA_ARCHS` 默认
+  `90;100`，nvcc ≥ 12.8 时一次编译 H800 和 B200 都能用，更旧的 nvcc 12.x 只编 `90`；`MAX_JOBS`
+  不设时由 flash-attn 按内存决定，每个并行任务约 9 GB 内存）。编译过的 wheel 可以用
+  `FLASH_ATTN_WHEEL=<wheel>` 复用，但只能用于同一个 torch 构建（cu129 的 wheel 不能装进 cu130 环境）。
+  在不训练的机器上建环境时，`LOOPRL_IGNORE_DRIVER=1` 跳过驱动检查。这一点 B200 也一样，旧脚本一步安装会在 flash-attn 的
+  `import torch` 处失败。
+- `bitsandbytes==0.49.0` 已加入两份依赖：原作配置的优化器是 `AdamW8bit`
+  （`optimizer_impl: bitsandbytes.optim`），verl 0.9.1 构建优化器时导入它；版本与 H200 锁文件相同。
+
+**显存：`--hardware h800`。** 配置是按 180 GB 的 B200 调的，80 GB 上按现有设置会 OOM
+（估算，尚未在 H800 上实测）：原作脚本写死 `free_cache_engine: false`，vLLM 在训练阶段一直占着
+`vllm_gpu_memory_utilization` 0.5；每轮 fp32 logits 留给反向（每个 padded token 768 KiB）；
+remove-padding 关闭时 32768 token 的动态 micro-batch 会 pad 到约 5–8 万 token。
+`python -m rltt_baseline.launch --hardware h800 ...`（`run_train.sh` 里用环境变量
+`LOOPRL_HARDWARE=h800`）在命令行覆盖之前加入 `rltt_baseline/hardware.py` 的五项：
+
+| 覆盖 | 作用 |
+|---|---|
+| `verl_overrides.actor_rollout_ref.rollout.free_cache_engine=true` | 生成后 vLLM 休眠，权重同步时唤醒 |
+| `verl_overrides.actor_rollout_ref.model.override_config.rltt_logprob_checkpoint=true` | 逐轮 log-prob 分块在反向时精确重算（等于 `prepare_model --checkpoint-chunks`，不换模型目录） |
+| `args.ppo_max_token_len=18432`、`args.log_prob_max_token_len=18432` | micro-batch token 上限降到一条最长序列（2048 + 16384） |
+| `args.vllm_gpu_memory_utilization=0.7` | vLLM 训练时不再占显存，rollout 可以多用；0.5 时 2.6B 每卡只放得下约一条满长序列 |
+
+- 这五项不改训练目标：GRPO、PLC、extrap、OPD 及合并论文配置族的 loss 都是逐回答
+  归一化（`loss_agg`），与 micro-batch 切分无关。**例外是原作 RLTT loss**（`rltt_baseline*.yaml`）：
+  它在每个 micro-batch 内按 token 平均，token 上限变了等于改了 token 权重。按 micro-batch 平均的
+  诊断指标（`rltt/loop_*_entropy`、`opd/*`、`plc/*_per_loop`）也会随切分变化，不能和 token 上限
+  32768 的 run 直接比；`loss/*` 和 `actor/entropy` 不受影响。dry-run 的 `hardware.notes` 按实际
+  生效的 token 上限给出这两条提示（命令行把上限改回 32768 时不再提示）。
+- 它们属于共享设置：同一对照组的所有 run 要用同一个 profile，实验记录写明 profile 名。
+  dry-run 和 `rltt_baseline_resolved.json` 的 `hardware` 段列出 profile、五项覆盖和
+  `nvidia-smi` 看到的 GPU（型号、驱动、显存）；它们不出现在 `cli_overrides` 里。
+  命令行显式给出的同名覆盖优先于 profile。
+- `LOOPRL_HARDWARE` 也可以写在 `env.local` 里。在小于 100 GB 的 GPU 上不加 profile 启动时，
+  launcher 打印警告（dry-run 的 `hardware.warnings` 也会列出）。
+- 硬件可比性：H800 的 rollout 用 FA3，B200 用 FlashInfer，GEMM 内核也不同，两种机器上的 run
+  在数值上不逐位一致（温度 1 的采样本来也不逐位复现）。一个对照组（包括复用的参考 run，如
+  `tpw90n1q`）最好放在同一种 GPU 上；跨机器比较要在实验记录里写明。cu129 与 cu130 的
+  cuBLAS / cuDNN 版本也不同。
+- 正式实验前，每个方法族（GRPO、k2 刷新锚、OPD 全词表、PLC kd、extrap）先跑 `args.max_steps=2`
+  的 smoke run，确认显存峰值和 vLLM 休眠/唤醒后的 rollout 正常（自定义的 LoopCD vLLM 架构尚未在
+  休眠模式下验证）。如果休眠模式出问题：去掉 `free_cache_engine=true`、把利用率留在 0.5，
+  改为每个 micro-batch 一条序列（`args.forward_batch_size=1`、
+  `verl_overrides.actor_rollout_ref.actor.use_dynamic_bsz=false`、
+  `verl_overrides.actor_rollout_ref.rollout.log_prob_use_dynamic_bsz=false`、
+  `verl_overrides.actor_rollout_ref.rollout.log_prob_micro_batch_size_per_gpu=1`；GRPO 配置另加
+  `verl_overrides.actor_rollout_ref.actor.ppo_micro_batch_size_per_gpu=1`），会慢很多。
+- 评测：`scripts/eval_2p6b.sh` 的解释器用 `LOOPRL_EVAL_PYTHON` 指定，cu129 环境设
+  `LOOPRL_EVAL_CUDA_BUILD=cu129`（版本按构建精确检查并打印 GPU 信息；cu129 下默认不设
+  `TRITON_PTXAS_PATH`，用 Triton 自带的 ptxas，因为 CUDA 13 的 ptxas 生成的代码需要驱动 ≥ 580）。评测协议的
+  `gpu_memory_utilization` 0.85 不变，80 GB 上 KV 放不下全部并发时 vLLM 会重算抢占，只影响速度。
 
 ### decode_last rollout（可选，默认关闭）
 
