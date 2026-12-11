@@ -3,7 +3,8 @@
 # = grpo_k2_loopcd_beta005_1p4b_8gpu.yaml (the run tpw90n1q's settings) on the 2.6B model.
 # The 2.6B comparison group (tests/test_rltt_baseline.py MATCHED_GROUPS);
 #   it differs from GRPO / RLTT only in the method sections.
-# Differs from its 1.4B copy only in the model (model.num_hidden_layers, wandb naming).
+# Differs from its 1.4B copy in the model (model.num_hidden_layers, wandb naming) and in the
+#   batch: 32 prompts x 8 = 256 rollouts per step (1.4B: 64 x 8 = 512; user 2026-12-12).
 # Teacher: log pi_T = log_softmax((1 + w) log P^(4)_base - w log P^(1)_base), fixed for the run.
 #
 # Objective (looprl_method.opd, estimator k2, rl_coef 1, kd_coef beta = 0.05):
@@ -19,7 +20,7 @@
 #   LOOPRL_MODEL_DIR) as the teacher engine and runs its per-loop forward once per step. Only the
 #   verl 0.9.1 engine path implements it. Per-step time is not comparable with GRPO / RLTT.
 # LOOPRL_MODEL_DIR must be built with rltt_baseline.prepare_model (return_extrap_log_probs).
-# Data, lengths, optimisation, rollout, audit: identical to the other 2.6B configs (64 prompts x 8
+# Data, lengths, optimisation, rollout, audit: identical to the other 2.6B configs (32 prompts x 8
 #   rollouts, accumulation 1, 100 steps, lr 1e-6 constant + 10% warmup, betas (0.9, 0.99), weight
 #   decay 0.1, grad clip 0.1, KL off, seed 42, temperature 1, top-p 1).
 # Launch: python -m rltt_baseline.launch --config <this file> [dot-list overrides]
@@ -48,7 +49,7 @@ args:  # keys = dest names of the vendor rltt_train.py argparse options
   progressive_alpha: 1.0
   beta: 0.0                     # KL off (verl_overrides: use_kl_loss false, kl_loss_coef 0)
   num_generations: 8
-  num_prompts_per_batch: 64
+  num_prompts_per_batch: 32
   temperature: 1.0
 
   learning_rate: 1.0e-6
@@ -56,7 +57,7 @@ args:  # keys = dest names of the vendor rltt_train.py argparse options
   max_grad_norm: 0.1
   warmup_ratio: 0.1
   lr_scheduler_type: constant
-  gradient_accumulation_steps: 1  # one optimizer update per 64-prompt step
+  gradient_accumulation_steps: 1  # one optimizer update per 32-prompt step
   num_train_epochs: 5
   max_steps: 100
   seed: 42
@@ -109,7 +110,7 @@ wandb:
 verl_overrides:
   data:
     seed: ${args.seed}          # dataloader shuffle seed; verl default null ignores args.seed
-    train_batch_size: 64        # prompts per rollout batch -> 64 x 8 = 512 rollouts
+    train_batch_size: 32        # prompts per rollout batch -> 32 x 8 = 256 rollouts
   actor_rollout_ref:
     model:
       override_config:
@@ -131,7 +132,7 @@ verl_overrides:
       max_num_seqs: 1024             # vLLM concurrent sequences cap
       dtype: bfloat16                # vLLM weights / activations
     actor:
-      ppo_mini_batch_size: 64   # = the 64 prompts of one step -> one update per step
+      ppo_mini_batch_size: 32   # = the 32 prompts of one step -> one update per step
       use_kl_loss: false        # KL loss disabled in every config of the comparison groups
       kl_loss_coef: 0.0
       optim:

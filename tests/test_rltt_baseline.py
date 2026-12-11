@@ -199,6 +199,19 @@ def _defaults():
     })
 
 
+# prompts per step: 1.4B 64 (x 8 = 512 rollouts), 2.6B 32 (x 8 = 256; user 2026-12-12). One step is
+# one update in both, so the mini-batch equals the prompts of a step.
+PROMPTS_PER_STEP = {"1.4B": 64, "2.6B": 32}
+
+
+def pop_prompts_per_step(cfg, expected):
+    """Remove the three keys that carry the prompts per step from a config dict, checking them."""
+    assert cfg["args"].pop("num_prompts_per_batch") == expected
+    assert cfg["verl_overrides"]["data"].pop("train_batch_size") == expected
+    actor = cfg["verl_overrides"]["actor_rollout_ref"]["actor"]
+    assert actor.pop("ppo_mini_batch_size") == expected
+
+
 def test_default_config_resolves_to_paper_settings(env):
     cfg = rcfg.load_config(str(CONFIG))
     args = rcfg.build_args(cfg, _defaults())
@@ -207,7 +220,7 @@ def test_default_config_resolves_to_paper_settings(env):
     assert args.max_completion_length == 16384 and args.max_steps == 100  # lengths: SAPD
     assert args.max_prompt_length == 2048 and args.train_file == ENV["LOOPRL_TRAIN_FILE"]
     assert args.ppo_max_token_len >= args.max_prompt_length + args.max_completion_length
-    assert args.num_prompts_per_batch == 64
+    assert args.num_prompts_per_batch == 32  # 2.6B: 32 x 8 = 256 rollouts per step
     assert args.temperature == 1.0 and isinstance(args.learning_rate, float)
     assert args.no_wandb is False and args.wandb_project == "looprl-ouro"
     env_vars = rcfg.wandb_env(cfg)
@@ -227,8 +240,8 @@ def test_cli_overrides_win(env):
     assert overrides["trainer"] == {"save_freq": 20, "experiment_name": "try1",
                                     "logger": ["wandb", "console"],
                                     "max_actor_ckpt_to_keep": 2}
-    # 64 prompts per rollout batch (paper: 32); the shuffle seed follows args.seed
-    assert overrides["data"] == {"train_batch_size": 64, "seed": 42}
+    # 32 prompts per rollout batch (2.6B; as the paper); the shuffle seed follows args.seed
+    assert overrides["data"] == {"train_batch_size": 32, "seed": 42}
     assert overrides["actor_rollout_ref"]["actor"]["optim"]["betas"] == [0.9, 0.99]
 
 
@@ -331,8 +344,8 @@ def test_grpo_dry_run_resolves_with_vendor_grpo_defaults(env, capsys, monkeypatc
     assert vendor["model_path"] == ENV["LOOPRL_MODEL_DIR"] and vendor["use_ppo"] is False
     assert vendor["max_steps"] == 3 and vendor["n_gpus"] == 8
     assert vendor["ppo_epochs"] == 4  # vendor default, unused when use_ppo is false
-    # batch shared with the RLTT config (paper Table 6: 32 prompts)
-    assert vendor["num_prompts_per_batch"] == 64 and vendor["num_generations"] == 8
+    # batch shared with the RLTT config (2.6B: 32 prompts, as paper Table 6)
+    assert vendor["num_prompts_per_batch"] == 32 and vendor["num_generations"] == 8
     assert vendor["gradient_accumulation_steps"] == 1  # one update per step (paper: 2)
     # SAPD data and lengths
     assert vendor["train_file"] == ENV["LOOPRL_TRAIN_FILE"]
@@ -343,7 +356,7 @@ def test_grpo_dry_run_resolves_with_vendor_grpo_defaults(env, capsys, monkeypatc
     assert vendor["vllm_gpu_memory_utilization"] == 0.5
     over = resolved["verl_overrides"]
     actor = over["actor_rollout_ref"]["actor"]
-    assert over["data"]["train_batch_size"] == 64 and actor["ppo_mini_batch_size"] == 64
+    assert over["data"]["train_batch_size"] == 32 and actor["ppo_mini_batch_size"] == 32
     assert actor["grad_clip"] == 0.1 and actor["optim"]["betas"] == [0.9, 0.99]
     assert actor["use_kl_loss"] is False and actor["kl_loss_coef"] == 0.0  # KL off in every config
     assert over["algorithm"]["use_kl_in_reward"] is False
@@ -360,7 +373,9 @@ def test_grpo_1p4b_config_matches_2p6b_except_model(env):
     assert small["wandb"].pop("tags") == ["grpo", "baseline", "ouro-1.4b-thinking",
                                           "deepmath-level6"]
     large["wandb"].pop("tags")
-    assert small == large  # same accumulation (1) and mini-batch (32) in both sizes
+    pop_prompts_per_step(small, 64)
+    pop_prompts_per_step(large, 32)
+    assert small == large  # the model and the prompts per step are the only differences
     assert small["args"]["n_gpus"] == 8 and small["trainer"] == "grpo"
     assert small["args"]["max_prompt_length"] == 2048
     assert small["args"]["max_completion_length"] == 16384
@@ -379,6 +394,8 @@ def test_grpo_1p4b_config_matches_2p6b_except_model(env):
                                   "opd_full_rkl_loopcd_1p4b_8gpu.yaml",
                                   "opd_full_fkl_loopcd_1p4b_8gpu.yaml",
                                   "elpo_online_rkl_loopcd_1p4b_8gpu.yaml",
+                                  "loopopd_1p4b_8gpu.yaml",
+                                  "d_loopopd_1p4b_8gpu.yaml",
                                   "grpo_k2_loopcd_1p4b_8gpu.yaml",
                                   "grpo_k2_online_loopcd_1p4b_8gpu.yaml",
                                   "grpo_k2_loopcd_beta005_1p4b_8gpu.yaml",
@@ -423,6 +440,10 @@ MATCHED_GROUPS = {
              "opd_full_fkl": "opd_full_fkl_loopcd_1p4b_8gpu.yaml",  # full-vocabulary forward KL
              # ELPO: full-vocabulary reverse KL towards the CURRENT model's LoopCD policy (sg)
              "elpo_online": "elpo_online_rkl_loopcd_1p4b_8gpu.yaml",
+             # LoopOPD / D-LoopOPD baselines (arXiv 2610.10623; user 2026-12-12): loop 2 is the
+             # student and the rollout loop, the teacher is loop 4 (frozen base | current model)
+             "loopopd": "loopopd_1p4b_8gpu.yaml",
+             "d_loopopd": "d_loopopd_1p4b_8gpu.yaml",
              # GRPO + KDRL's k2 term towards the same teacher, beta = 0.01
              "grpo_k2": "grpo_k2_loopcd_1p4b_8gpu.yaml",
              # ... with the online teacher (the current model's LoopCD policy), beta = 0.05
@@ -544,7 +565,7 @@ def test_matched_configs_lock_kl_off_vllm_and_seed(env, name):
 
 @pytest.mark.parametrize("method", ["grpo", "rltt", "grpo_k2_beta005", "grpo_k2_refresh_kl003",
                                     "grpo_k2_refresh_init07", "grpo_k2_sharpened"])
-def test_each_method_differs_between_sizes_only_in_the_model(env, method):
+def test_each_method_differs_between_sizes_only_in_model_and_batch(env, method):
     small = OmegaConf.to_container(rcfg.load_config(str(paths.config_file(
         MATCHED_GROUPS["1.4B"][method]))))
     large = OmegaConf.to_container(rcfg.load_config(str(paths.config_file(
@@ -554,6 +575,8 @@ def test_each_method_differs_between_sizes_only_in_the_model(env, method):
     for key in ("tags", "run_name"):  # naming only
         small["wandb"].pop(key, None)
         large["wandb"].pop(key, None)
+    pop_prompts_per_step(small, PROMPTS_PER_STEP["1.4B"])
+    pop_prompts_per_step(large, PROMPTS_PER_STEP["2.6B"])
     assert small == large, method
 
 
@@ -573,12 +596,14 @@ def test_cliphigher_config_is_the_grpo_config_with_clip_ratio_high(env):
 
 @pytest.mark.parametrize("group,layers", [("1.4B", 24), ("2.6B", 48)])
 def test_matched_groups_are_one_update_per_step(env, group, layers):
-    # both groups: 64 prompts per step, no accumulation, 100 steps = 100 optimizer updates
+    # no accumulation, 100 steps = 100 optimizer updates; 64 (1.4B) / 32 (2.6B) prompts per step
+    prompts = PROMPTS_PER_STEP[group]
     for name in MATCHED_GROUPS[group].values():
         cfg = rcfg.load_config(str(paths.config_file(name)))
         assert cfg.args.gradient_accumulation_steps == 1 and cfg.args.n_gpus == 8, name
-        assert cfg.verl_overrides.actor_rollout_ref.actor.ppo_mini_batch_size == 64, name
-        assert cfg.verl_overrides.data.train_batch_size == 64 == cfg.args.num_prompts_per_batch
+        assert cfg.verl_overrides.actor_rollout_ref.actor.ppo_mini_batch_size == prompts, name
+        assert cfg.verl_overrides.data.train_batch_size == prompts == cfg.args.num_prompts_per_batch
+        assert cfg.args.num_generations == 8, name
         assert cfg.args.max_steps == 100, name
         assert cfg.model.num_hidden_layers == layers, name
 

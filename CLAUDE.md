@@ -45,6 +45,8 @@ launcher 会强制检查 `AGENTS.md` 的规则 1、2、4（训练文件 SHA256 �
 | 1.4B：OPD，全词表反向 KL | — | — | `opd_full_rkl_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B：OPD，全词表前向 KL | — | — | `opd_full_fkl_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B：ELPO（实时外推老师：当前模型的 LoopCD 分布，stop-gradient，全词表反向 KL） | — | — | `elpo_online_rkl_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
+| 1.4B：LoopOPD 基线（arXiv 2610.10623；第 2 轮在自己的采样上向冻结初始模型的第 4 轮做全词表反向 KL，没有奖励） | — | — | `loopopd_1p4b_8gpu.yaml`（方法段 `opd`） |
+| 1.4B：D-LoopOPD 基线（同上，老师换成当前模型的第 4 轮，stop-gradient） | — | — | `d_loopopd_1p4b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B：GRPO + k2（KDRL 形式，老师同 OPD，β = 0.01） | — | — | `grpo_k2_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B：GRPO + k2，实时老师（当前模型的 LoopCD 分布，stop-gradient，β = 0.05） | — | — | `grpo_k2_online_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B / 2.6B：合并论文 Ours，冻结锚（GRPO + k2，β = 0.05，w = 0.5；1.4B 即 run `tpw90n1q` 的设置） | — | — | `grpo_k2_loopcd_beta005_1p4b_8gpu.yaml` / `grpo_k2_loopcd_beta005_2p6b_8gpu.yaml`（方法段 `opd`） |
@@ -125,10 +127,13 @@ betas、weight decay、梯度裁剪、KL 系数、temperature、seed、vLLM 参�
    `init_kl_coef: 0.1`、`init_kl_form: k3`。登记在 `MATCHED_GROUPS` 里；`tests/test_plc.py` 检查它与
    PLC 配置只差 `plc` 段和 wandb 命名。它会加载冻结初始模型，每步耗时不能和 GRPO / RLTT 直接比较。
 
-两个组之间只差模型（1.4B / 2.6B，`model.num_hidden_layers` 24 / 48；
-`test_each_method_differs_between_sizes_only_in_the_model` 检查 GRPO、RLTT 的两份配置；PLC 暂无 2.6B 配置）：都是每步 64 题 × 8 条
-（512 条 rollout）、梯度累积 1、mini-batch 64 题、100 步 = 100 次优化器更新，warmup 10 步
-（用户 2026-11-05 指定；论文 Table 6 是每步 32 题、累积 2、140 步）。
+两个组之间只差模型和每步题数（1.4B / 2.6B，`model.num_hidden_layers` 24 / 48；
+`test_each_method_differs_between_sizes_only_in_model_and_batch` 检查两个组都有的方法；PLC 暂无 2.6B 配置）：
+1.4B 每步 64 题 × 8 条（512 条 rollout）、mini-batch 64 题；2.6B 每步 32 题 × 8 条（256 条 rollout）、mini-batch 32 题
+（用户 2026-12-12 把 2.6B 改成 256 条；每题仍采 8 条）。两个组都是梯度累积 1、100 步 = 100 次优化器更新，warmup 10 步
+（1.4B 的 64 题是用户 2026-11-05 指定的；论文 Table 6 是每步 32 题、累积 2、140 步，即每次更新 64 题，
+2.6B 现在每次更新只有 32 题）。2.6B 每次更新用的 rollout 是 1.4B 的一半，两种规模的曲线和每步耗时不能直接比较，
+2026-12-12 之前没有跑过 2.6B 的正式 run。
 `test_matched_groups_are_one_update_per_step` 锁定这些值，改动要整组一起改。
 
 ## EP-GRPO：外推策略上的 on-policy GRPO（`extrap` 段，用户 2026-11-19 要求）
@@ -182,7 +187,7 @@ betas、weight decay、梯度裁剪、KL 系数、temperature、seed、vLLM 参�
   - 合并论文的配置族（用户 2026-12-02）：全部是 GRPO + k2（只蒸馏的那一份去掉 GRPO 项）、β = 0.05、w = 0.5、r = 1，因为冻结锚的结果复用
     run `tpw90n1q`（`grpo_k2_loopcd_1p4b_8gpu.yaml` + 命令行 `opd.kd_coef=0.05`，commit 8d700bc）。
     `grpo_k2_loopcd_beta005_{1p4b,2p6b}_8gpu.yaml`（冻结锚）是基准；`tests/test_opd.py` 检查其余各份只多出
-    自己的方法键，2.6B 与 1.4B 只差模型：
+    自己的方法键，2.6B 与 1.4B 只差模型和每步题数（64 / 32）：
     - `opd.teacher: refresh`（主方法；规则用户 2026-12-03 改定）：锚先是冻结初始模型；driver
       （`code/looprl_method/refresh.py`）每步在 rollout 上算 k1 均值 D，每步比较**最近 `opd.refresh_window`（5）步
       D 的平均**与阈值 κ（窗口只取当前阶段的步，所以每阶段至少 5 步）。κ 全程固定，两种给法二选一：
@@ -207,6 +212,21 @@ betas、weight decay、梯度裁剪、KL 系数、temperature、seed、vLLM 参�
       `teacher: refresh`、`refresh_threshold: 0.025`、`refresh_window: 5`（`tests/test_opd.py` 两边都检查）。和冻结的那一对合起来
       是 2 × 2（有无奖励 × 冻结 / 刷新）。刷新**规则**与主方法相同，刷新**步**不强制相同：没有 GRPO 项时 KL 下降速度可能不同，
       刷新次数和时间（`fiz1vsif` 是第 45、69、90 步后）要和结果一起报告。改 κ0.025 配置或只蒸馏配置时要同步改它。
+  - `opd.student_loop`（用户 2026-12-12，LoopOPD / D-LoopOPD 基线，arXiv 2610.10623 算法 1 / 2）：默认 null（学生是最后一轮，
+    loss 逐位不变；dry-run 的 `opd` 段多一个 `student_loop: null`）。设成 ℓ（论文 ℓ = 2）时学生改为第 ℓ 轮：
+    - loss 是 KL(P⁽ℓ⁾_θ ‖ 老师) 的全词表反向 KL，在**第 ℓ 轮自己采样的** rollout 上算，`seq-mean-token-mean`（论文式 9 / 13）。
+      `loopopd_1p4b_8gpu.yaml`：`teacher: frozen`、`omega: 0`，老师是冻结初始模型的第 4 轮。
+      `d_loopopd_1p4b_8gpu.yaml`：`teacher: online`、`omega: 0`，老师是当前模型的第 4 轮（stop-gradient），只差这一个键
+      和 wandb 命名（`tests/test_opd.py` 检查）；两份与 `opd_full_rkl_loopcd_1p4b_8gpu.yaml` 只差 `opd` 段和 wandb 命名。
+    - 共享参数是**我们 1.4B 组的**（64 题 × 8、lr 1e-6、weight decay 0.1、16,384 token、100 步），不是论文 Table 7 的
+      （2.6B、32 题 × 8、weight decay 0.01、31,744 token）；写实验记录时要注明这是在我们的设置下复现。
+    - launcher 自动改 rollout（yaml 里看不到）：vLLM 引擎的 `hf_overrides.total_ut_steps` 设成 ℓ，原版 vLLM Ouro 模型
+      就从第 ℓ 轮解码（权重不变）。`old_log_probs`、`actor/entropy` 是第 ℓ 轮的；`reasoning/*` 是第 ℓ 轮 rollout 的
+      训练正确率和长度，**不能和其他方法（第 4 轮采样）的训练曲线直接比**，比较看 checkpoint 的 benchmark 评测。
+    - 只支持 `estimator: full`、`teacher: frozen | online`、纯蒸馏（`rl_coef` 0、`kd_coef` 1）、`rollout.kv_layout: full`。
+      依赖模型前向的 `opd_student_loop`（2026-12-12 加入），**`LOOPRL_MODEL_DIR` 要用 `prepare_model` 重建**。
+      本机没有 transformers ≥ 4.56，真实小模型上的测试（`tests/test_rltt_baseline_modeling.py`）和 GPU 端
+      （vLLM 用 2 轮解码、worker）都只能在训练环境验证。
     - 默认值（`teacher: frozen`、`sharpen_only: false`）下 loss 逐位不变；dry-run 的 `opd` 段多出
       `refresh_threshold`、`refresh_ratio`（默认都是 null，只有 `teacher: refresh` 能设，且必须设其一）、
       `refresh_window`、`sharpen_only` 四个键。测试：`tests/test_opd_refresh.py`（规则、续训、

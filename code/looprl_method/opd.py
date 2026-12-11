@@ -48,6 +48,17 @@ to the LoopCD teacher beyond lowering the temperature.
 Student and rollouts. The student is the trained model's last loop P^(4) (the loop evaluated with
 w_eval = 0); vLLM samples the rollouts from it, as in GRPO / RLTT / PLC (on-policy).
 
+``student_loop: l`` (LoopOPD / D-LoopOPD, Wang et al., arXiv 2610.10623, Alg. 1 / 2; user
+2026-12-12) makes an intermediate loop l < L the student instead: vLLM samples the rollouts from
+loop l (the launcher sets the rollout engine's ``total_ut_steps`` to l), and the full-vocabulary
+reverse KL of P^(l) is taken on those prefixes against the terminal loop L,
+
+    LoopOPD    (teacher: frozen, omega: 0):  KL( P^(l)_theta || P^(L)_theta0 )         (Eq. 9)
+    D-LoopOPD  (teacher: online, omega: 0):  KL( P^(l)_theta || sg[P^(L)_theta] )      (Eq. 11)
+
+with the response-wise normalisation of the paper (``loss_agg: seq-mean-token-mean``) and no
+reward. The paper uses l = 2, L = 4. ``full`` estimator and pure distillation only.
+
 Three estimators of the per-position divergence (``estimator``):
 
 - ``sampled`` (reverse KL only): on every response token y_j,
@@ -124,6 +135,9 @@ class OPDSettings:
     refresh_ratio: Optional[float] = None      # c: kappa = c * mean D of steps 1 .. W
     refresh_window: int = 5                    # W: steps in the mean compared with kappa
     sharpen_only: bool = False  # teacher log_softmax((1 + w) log P^(4)_a): no reference-loop term
+    # LoopOPD / D-LoopOPD: the student (and the loop vLLM samples from) is this intermediate loop
+    # (1-based, < the model's loops) instead of the last loop; None = the last loop
+    student_loop: Optional[int] = None
 
     @classmethod
     def from_mapping(cls, values: Optional[Mapping]) -> "OPDSettings":
@@ -146,8 +160,10 @@ class OPDSettings:
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 raise TypeError(f"opd.{name} must be a number, got {value!r}")
             merged[name] = float(value)
-        for name in ("ref_loop", "refresh_window"):
+        for name in ("ref_loop", "refresh_window", "student_loop"):
             value = merged[name]
+            if value is None and name == "student_loop":
+                continue
             if isinstance(value, bool) or not isinstance(value, int):
                 raise TypeError(f"opd.{name} must be an integer, got {value!r}")
         settings = cls(**merged)
@@ -180,9 +196,24 @@ class OPDSettings:
         if self.teacher not in TEACHERS:
             raise ValueError(f"opd.teacher must be one of {TEACHERS}, got {self.teacher!r}")
         if self.online_teacher:
-            if self.omega == 0:
+            if self.omega == 0 and self.student_loop is None:
                 raise ValueError("opd.teacher=online with opd.omega=0 makes the teacher the "
                                  "student itself: the loss and its gradient are zero")
+        if self.student_loop is not None:
+            if self.student_loop < 1:
+                raise ValueError("opd.student_loop must be >= 1")
+            if total_loops is not None and self.student_loop >= total_loops:
+                raise ValueError(f"opd.student_loop must be < the {total_loops} loops of the "
+                                 "model (the last loop is the default student)")
+            if not self.full_vocab:
+                raise ValueError("opd.student_loop (LoopOPD / D-LoopOPD) is implemented for "
+                                 "opd.estimator=full (the full-vocabulary KL of the paper)")
+            if self.teacher not in ("frozen", "online"):
+                raise ValueError("opd.student_loop needs opd.teacher=frozen (LoopOPD) or online "
+                                 f"(D-LoopOPD), got {self.teacher!r}")
+            if not self.pure_distillation:
+                raise ValueError("opd.student_loop is pure distillation (opd.rl_coef 0, "
+                                 "opd.kd_coef 1): the GRPO term is defined on the last loop")
         if self.refresh_window < 1:
             raise ValueError(f"opd.refresh_window must be >= 1, got {self.refresh_window!r}")
         given = [n for n in ("refresh_threshold", "refresh_ratio") if getattr(self, n) is not None]
@@ -266,6 +297,8 @@ class OPDSettings:
                   "opd_divergence": self.divergence}
         if self.online_teacher:
             kwargs.update(opd_online_teacher=True, opd_ref_loop=self.ref_loop)
+        if self.student_loop is not None:  # only then: older model directories lack the keyword
+            kwargs["opd_student_loop"] = self.student_loop
         return kwargs
 
     def teacher_model_kwargs(self) -> dict:
@@ -291,9 +324,12 @@ class OPDSettings:
             source = "teacher: frozen initial model"
         form = ("sharpened anchor last loop, no reference loop" if self.sharpen_only
                 else "LoopCD of the anchor")
+        student = ("" if self.student_loop is None
+                   else f" student_loop={self.student_loop} (rollouts and student: loop "
+                        f"{self.student_loop})")
         return (f"omega={self.omega} ref_loop={self.ref_loop} estimator={self.estimator} "
                 f"divergence={self.divergence} rl_coef={self.rl_coef} kd_coef={self.kd_coef} "
-                f"teacher={self.teacher} ({source}; {form})")
+                f"teacher={self.teacher} ({source}; {form}){student}")
 
 
 def opd_full_loss(kd: torch.Tensor, response_mask: torch.Tensor, loss_agg_mode: str = "token-mean",

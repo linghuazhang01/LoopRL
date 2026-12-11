@@ -652,7 +652,27 @@ def add_opd_overrides(cfg: DictConfig, overrides: dict, args: argparse.Namespace
     if args.loop_weighting == "learned":
         raise ValueError("opd.enabled cannot be combined with args.loop_weighting=learned")
     settings.validate(int(getattr(args, "total_ut_steps", None) or 4))
-    return _deep_merge(overrides, {"actor_rollout_ref": {"actor": {"opd": asdict(settings)}}})
+    patch = {"actor_rollout_ref": {"actor": {"opd": asdict(settings)}}}
+    if settings.student_loop is not None:
+        # LoopOPD / D-LoopOPD: the rollouts come from the student loop. The stock vLLM Ouro model
+        # decodes from the last of config.total_ut_steps loops, so the rollout engine runs
+        # student_loop loops (as rltt_baseline.loop_cd.engine_overrides does for evaluation).
+        if cfg.rollout.kv_layout != "full":
+            raise ValueError("opd.student_loop needs rollout.kv_layout=full (the stock vLLM Ouro "
+                             "model with total_ut_steps = the student loop)")
+        rollout = (overrides.get("actor_rollout_ref") or {}).get("rollout") or {}
+        if rollout.get("name", "vllm") != "vllm":
+            raise ValueError("opd.student_loop needs the vLLM rollout")
+        hf = ((rollout.get("engine_kwargs") or {}).get("vllm") or {}).get("hf_overrides") or {}
+        if "architectures" in hf:
+            raise ValueError("opd.student_loop uses the stock vLLM Ouro architecture; drop "
+                             "hf_overrides.architectures")
+        if hf.get("total_ut_steps", settings.student_loop) != settings.student_loop:
+            raise ValueError("opd.student_loop sets the rollout's hf_overrides.total_ut_steps; "
+                             "do not override it")
+        patch["actor_rollout_ref"]["rollout"] = {"engine_kwargs": {"vllm": {"hf_overrides": {
+            "total_ut_steps": settings.student_loop}}}}
+    return _deep_merge(overrides, patch)
 
 
 def looprl_method(cfg: DictConfig) -> str:
@@ -792,6 +812,18 @@ def reference_policy_status(trainer: str, overrides: dict) -> str:
         actor_values = (overrides.get("actor_rollout_ref") or {}).get("actor") or {}
         opd_values = actor_values.get("opd")
         opd_cfg = OPDSettings.from_mapping(opd_values) if opd_values else None
+        if opd_cfg is not None and opd_cfg.enabled and opd_cfg.student_loop is not None:
+            loop = opd_cfg.student_loop
+            if opd_cfg.online_teacher:
+                return (f"opd teacher (online, full vocabulary; student loop {loop}): D-LoopOPD. "
+                        "No vendor reference worker and no teacher copy; the teacher is the "
+                        "last loop of the student's own training forward (stop-gradient), the "
+                        f"student and the vLLM rollouts are loop {loop}")
+            return (f"opd teacher (full vocabulary; student loop {loop}): LoopOPD. No vendor "
+                    "reference worker; every actor rank holds a frozen, unsharded float32 copy "
+                    "of the initial model (actor_rollout_ref.model.path) and runs its per-loop "
+                    f"forward in each training micro-batch; the student and the vLLM rollouts "
+                    f"are loop {loop}")
         if opd_cfg is not None and opd_cfg.enabled and opd_cfg.actor_teacher_log_probs:
             return ("opd teacher (online): no vendor reference worker and no teacher copy; the "
                     "actor's compute_log_prob pass gives the current model's LoopCD log-probs on "

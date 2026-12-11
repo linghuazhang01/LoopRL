@@ -193,8 +193,8 @@ verl 0.6.1 的 `token-mean` 在每个 micro-batch 内部按 token 平均，再�
   `max_model_len` 18,432，开着 chunked prefill 时 vLLM 会拒绝启动，launcher 在 dry-run 阶段就会报错。
   同一处还显式写出 `top_p` 1.0、`top_k` -1、`do_sample` true、`ignore_eos` false、`max_num_seqs` 1024、
   `dtype` bfloat16，取值与 verl 默认值相同，所有配置一致。
-- 每步 64 题 × 8 条 = 512 条 rollout，temperature 1.0；梯度累积 1，
-  即每步做一次优化器更新（mini-batch = 64 题），共 100 步 = 100 次更新
+- 1.4B 每步 64 题 × 8 条 = 512 条 rollout，2.6B 每步 32 题 × 8 条 = 256 条（用户 2026-12-12），temperature 1.0；
+  梯度累积 1，即每步做一次优化器更新（mini-batch = 该规模的每步题数），共 100 步 = 100 次更新
   （论文：每步 32 题、累积 2、140 步）。
 - AdamW8bit，lr 1e-6（constant，前 10% 步 warmup），betas (0.9, 0.99)，weight decay 0.1，
   梯度裁剪 0.1；KL 关闭（`beta: 0`、`use_kl_loss: false`、`kl_loss_coef: 0`，所有配置相同）；
@@ -233,10 +233,10 @@ warmup 长度按步数算（100 × 10% = 10），verl 的学习率调度器每�
 
 ### GRPO 1.4B 8 卡配置（`configs/grpo_baseline_1p4b_8gpu.yaml`）
 
-与 2.6B 配置只差模型（Ouro-1.4B-Thinking；RLTT 论文两种规模用同一套设置），其余（数据、prompt 2,048 /
-生成 16,384、每步 64 题 × 8 条、梯度累积 1、mini-batch 64 题、100 步 = 100 次更新、优化器、KL、
+与 2.6B 配置只差模型（Ouro-1.4B-Thinking）和每步题数（1.4B 64 题、2.6B 32 题，mini-batch 跟着变；用户 2026-12-12），
+其余（数据、prompt 2,048 / 生成 16,384、每题 8 条、梯度累积 1、100 步 = 100 次更新、优化器、KL、
 checkpoint、显存参数）都相同，测试 `test_grpo_1p4b_config_matches_2p6b_except_model` 检查这一点。
-每次更新用 512 条 rollout，GRPO 只跑 1 个 epoch；warmup 10% 即前 10 次更新。
+1.4B 每次更新用 512 条 rollout，GRPO 只跑 1 个 epoch；warmup 10% 即前 10 次更新。
 测试 `test_mini_batch_is_one_accumulated_update` 检查每份配置的 mini-batch 都等于“每步题数 × 累积步数”。
 
 - 模型 `ByteDance/Ouro-1.4B-Thinking` @ `3aaa2224`，`prepare_model.sh --model 1.4B` 下载并核对
@@ -813,6 +813,30 @@ python -m rltt_baseline.launch --config configs/opd_full_rkl_loopcd_1p4b_8gpu.ya
 
 消融（命令行覆盖，各起一个 `wandb.run_name`）：`opd.omega=0.3`、`opd.omega=0`（老师 = base 第 4 轮，检查代码路径）。
 
+#### LoopOPD / D-LoopOPD 基线（`configs/loopopd_1p4b_8gpu.yaml`、`configs/d_loopopd_1p4b_8gpu.yaml`，`opd.student_loop: 2`）
+
+Wang et al.（arXiv 2610.10623）的两种无奖励跨轮蒸馏，用户 2026-12-12 要求实现，作为 1.4B 的基线：
+
+| | rollout | 学生 | 老师 | loss |
+|---|---|---|---|---|
+| LoopOPD（算法 1，式 9） | 第 2 轮采样 | 第 2 轮 | **冻结初始模型**的第 4 轮 | 全词表反向 KL，每条回答内平均、再对回答平均 |
+| D-LoopOPD（算法 2，式 11） | 第 2 轮采样 | 第 2 轮 | **当前模型**的第 4 轮（stop-gradient） | 同上 |
+
+- 两份配置只差 `opd.teacher`（`frozen` / `online`）和 wandb 命名；与 `opd_full_rkl_loopcd_1p4b_8gpu.yaml` 只差 `opd` 段。
+- 共享参数用我们 1.4B 组的（64 题 × 8、lr 1e-6、weight decay 0.1、生成 16,384 token、100 步、训练集 14,684 条），
+  不是论文 Table 7 的（Ouro-2.6B、32 题 × 8、weight decay 0.01、31,744 token）。
+- launcher 把 vLLM rollout 引擎的 `hf_overrides.total_ut_steps` 设成 2，让它从第 2 轮解码；训练的模型仍是 4 轮。
+  `reasoning/*` 因此是第 2 轮 rollout 的指标，不能和其他方法的训练曲线直接比。
+- `LOOPRL_MODEL_DIR` 要用 `prepare_model` 重建（新的前向关键字 `opd_student_loop`）。LoopOPD 每张卡多持有一份冻结的
+  初始模型（约 5.6 GB），D-LoopOPD 不加载老师副本。
+
+```bash
+bash scripts/prepare_model.sh $W/models --model 1.4B   # 先重建 LOOPRL_MODEL_DIR（1.4B）
+python -m rltt_baseline.launch --config configs/loopopd_1p4b_8gpu.yaml --dry-run
+bash scripts/run_train.sh configs/loopopd_1p4b_8gpu.yaml
+bash scripts/run_train.sh configs/d_loopopd_1p4b_8gpu.yaml
+```
+
 #### ELPO：实时外推老师（`configs/elpo_online_rkl_loopcd_1p4b_8gpu.yaml`，`opd.teacher: online`）
 
 用户 2026-11-26 要求。和 `opd_full_rkl_loopcd_1p4b_8gpu.yaml` 只差 `opd.teacher: online` 和 wandb 命名
@@ -856,7 +880,7 @@ python -m rltt_baseline.launch --config configs/grpo_k2_online_loopcd_1p4b_8gpu.
 
 全部是 GRPO + k2（只蒸馏的那一份去掉 GRPO 项）、β = 0.05、w = 0.5、参照轮 1，loss 聚合 `seq-mean-token-mean`。冻结锚的 1.4B 结果复用 wandb
 run `tpw90n1q`（commit 8d700bc，`grpo_k2_loopcd_1p4b_8gpu.yaml` + `opd.kd_coef=0.05`），所以同族都用它的设置。
-各份只差方法键（`tests/test_opd.py`），2.6B 与 1.4B 只差模型。
+各份只差方法键（`tests/test_opd.py`），2.6B 与 1.4B 只差模型和每步题数（1.4B 64 题、2.6B 32 题，各 × 8 条；用户 2026-12-12）。
 
 | 运行 | 1.4B | 2.6B | 方法键 |
 |---|---|---|---|

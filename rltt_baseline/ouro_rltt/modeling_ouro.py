@@ -42,6 +42,8 @@ of the student's last loop against the teacher log_softmax((1 + w) log P^(T) - w
 ``opd_online_teacher`` (ELPO) takes the teacher from the model's own loop ``opd_ref_loop`` and
 last loop of the same forward instead (stop-gradient: detached hidden states, lm_head under
 no_grad), so no teacher model is passed.
+``opd_student_loop`` (LoopOPD / D-LoopOPD, 1-based) makes that intermediate loop the student of
+``opd_kd`` instead of the last loop; the teacher is unchanged.
 
 Model-config keys read here (written by ``prepare_model``):
     rltt_logprob_chunk_size (int | None), rltt_logprob_checkpoint (bool),
@@ -126,6 +128,7 @@ class OuroForCausalLM(_OfficialOuroForCausalLM):
         opd_window: Optional[int] = None,
         opd_online_teacher: bool = False,
         opd_ref_loop: int = 1,
+        opd_student_loop: Optional[int] = None,
         **kwargs,
     ):
         if not (return_per_loop_log_probs or return_per_loop_logits or return_exit_pdf
@@ -240,7 +243,14 @@ class OuroForCausalLM(_OfficialOuroForCausalLM):
                                      "opd_teacher_lm_head (or opd_online_teacher=True)")
                 teacher_ref, teacher_last = opd_teacher_hidden_states
                 teacher_lm_head = opd_teacher_lm_head
-            student = hidden_states_list[-1]
+            if opd_student_loop is None:
+                student = hidden_states_list[-1]
+            else:
+                # LoopOPD / D-LoopOPD: an intermediate loop is distilled towards the terminal loop
+                if not 1 <= int(opd_student_loop) <= len(hidden_states_list):
+                    raise ValueError(f"opd_student_loop {opd_student_loop} must be in "
+                                     f"[1, {len(hidden_states_list)}]")
+                student = hidden_states_list[int(opd_student_loop) - 1]
             if opd_window is not None:
                 # position i predicts token i + 1: the last W tokens are predicted by
                 # positions -W - 1 .. -2 (as loop_kd_window)

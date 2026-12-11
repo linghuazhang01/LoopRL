@@ -145,6 +145,13 @@ class OuroFSDPEngine(FSDPEngineWithLMHead):
                          "per_loop_entropies": torch.stack(raw.per_loop_entropies, -1).float()}
                 dense["log_probs"] = dense["per_loop_log_probs"][..., -1]
                 dense["entropy"] = dense["per_loop_entropies"][..., -1]
+                # LoopOPD / D-LoopOPD: the policy (rollouts, old_log_probs, actor/entropy) is the
+                # intermediate student loop, not the last loop
+                student_loop = ((settings.get("opd") or {}).get("student_loop")
+                                if settings.get("method") == "opd" else None)
+                if student_loop is not None:
+                    dense["log_probs"] = dense["per_loop_log_probs"][..., int(student_loop) - 1]
+                    dense["entropy"] = dense["per_loop_entropies"][..., int(student_loop) - 1]
             if extrap:
                 # EP-GRPO: the policy (and old_log_probs) is the extrapolated LoopCD policy
                 dense["log_probs"] = raw.extrap["log_probs"].float()

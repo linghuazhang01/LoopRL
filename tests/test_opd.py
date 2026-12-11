@@ -1,5 +1,6 @@
 """OPD (looprl_method.opd): teacher, gradient, loss, settings and config wiring (CPU)."""
 
+import argparse
 import json
 import sys
 from types import SimpleNamespace
@@ -30,7 +31,7 @@ SAMPLED_SECTION = {"enabled": True, "omega": 0.5, "ref_loop": 1, "estimator": "s
 # (2026-12-02, refresh rule 2026-12-03) are present with their defaults in every resolved opd
 # section
 EXTRA_DEFAULTS = {"refresh_threshold": None, "refresh_ratio": None, "refresh_window": 5,
-                  "sharpen_only": False}
+                  "sharpen_only": False, "student_loop": None}
 COEF_DEFAULTS = {"rl_coef": 0.0, "kd_coef": 1.0, "teacher": "frozen", **EXTRA_DEFAULTS}
 
 
@@ -908,6 +909,93 @@ def test_elpo_dry_run(env, capsys, monkeypatch):
     assert resolved["config"]["wandb"]["mode"] == "online"
 
 
+# ---------- LoopOPD / D-LoopOPD baselines (arXiv 2610.10623; user 2026-12-12) ----------
+
+LOOPOPD_CONFIG = paths.config_file("loopopd_1p4b_8gpu.yaml")
+D_LOOPOPD_CONFIG = paths.config_file("d_loopopd_1p4b_8gpu.yaml")
+LOOPOPD_SECTION = {"enabled": True, "omega": 0.0, "ref_loop": 1, "estimator": "full",
+                   "divergence": "reverse", "teacher": "frozen", "student_loop": 2}
+
+
+def test_student_loop_settings():
+    base = dict(enabled=True, omega=0.0, estimator="full")
+    frozen = opd.OPDSettings.from_mapping({**base, "student_loop": 2})
+    online = opd.OPDSettings.from_mapping({**base, "student_loop": 2, "teacher": "online"})
+    frozen.validate(4)
+    online.validate(4)  # omega 0 is allowed: the teacher (loop 4) is not the student (loop 2)
+    assert frozen.frozen_teacher_model and not online.frozen_teacher_model
+    assert frozen.student_model_kwargs()["opd_student_loop"] == 2
+    assert online.student_model_kwargs() == {
+        "return_opd_kd": True, "opd_omega": 0.0, "opd_divergence": "reverse",
+        "opd_online_teacher": True, "opd_ref_loop": 1, "opd_student_loop": 2}
+    # the default student is the last loop: no new keyword reaches older model directories
+    assert "opd_student_loop" not in opd.OPDSettings(
+        enabled=True, estimator="full").student_model_kwargs()
+    assert "student_loop=2" in frozen.describe()
+    with pytest.raises(ValueError, match="student itself"):  # unchanged without student_loop
+        opd.OPDSettings.from_mapping({**base, "teacher": "online"})
+    with pytest.raises(ValueError, match="< the 4 loops"):
+        opd.OPDSettings.from_mapping({**base, "student_loop": 4}).validate(4)
+    with pytest.raises(ValueError, match=">= 1"):
+        opd.OPDSettings.from_mapping({**base, "student_loop": 0})
+    with pytest.raises(ValueError, match="estimator=full"):
+        opd.OPDSettings.from_mapping({"enabled": True, "estimator": "k2", "student_loop": 2})
+    with pytest.raises(ValueError, match="pure distillation"):
+        opd.OPDSettings.from_mapping({**base, "student_loop": 2, "rl_coef": 1.0})
+    with pytest.raises(TypeError, match="integer"):
+        opd.OPDSettings.from_mapping({**base, "student_loop": 2.0})
+
+
+def test_loopopd_config_is_the_full_rkl_config_with_the_loop_2_student(env):
+    # shared settings are our 1.4B group's (user 2026-12-12), only the opd section differs
+    new, rkl = _naming_free(LOOPOPD_CONFIG.name), _naming_free(FULL_CONFIGS["reverse"].name)
+    assert new.pop("opd") == LOOPOPD_SECTION
+    assert rkl.pop("opd") == {"enabled": True, "omega": 0.5, "ref_loop": 1, "estimator": "full",
+                              "divergence": "reverse"}
+    assert new == rkl
+    cfg = rcfg.load_config(str(LOOPOPD_CONFIG))
+    s = rcfg.opd_settings(cfg)
+    assert s == opd.OPDSettings(**LOOPOPD_SECTION) and s.pure_distillation
+    assert rcfg.loss_agg_settings(cfg).mode == "seq-mean-token-mean"  # the paper's Eq. 9
+    assert cfg.wandb.run_name == "loopopd-l2-1p4b"
+
+
+def test_d_loopopd_config_is_loopopd_with_the_online_teacher(env):
+    dyn, frozen = _naming_free(D_LOOPOPD_CONFIG.name), _naming_free(LOOPOPD_CONFIG.name)
+    assert dyn["opd"].pop("teacher") == "online" and frozen["opd"].pop("teacher") == "frozen"
+    assert dyn == frozen
+    cfg = rcfg.load_config(str(D_LOOPOPD_CONFIG))
+    assert rcfg.opd_settings(cfg) == opd.OPDSettings(**{**LOOPOPD_SECTION, "teacher": "online"})
+    assert cfg.wandb.run_name == "d-loopopd-l2-1p4b"
+
+
+@pytest.mark.parametrize("config,teacher,status", [
+    (LOOPOPD_CONFIG, "frozen", "opd teacher (full vocabulary; student loop 2): LoopOPD"),
+    (D_LOOPOPD_CONFIG, "online",
+     "opd teacher (online, full vocabulary; student loop 2): D-LoopOPD"),
+])
+def test_loopopd_dry_run(env, capsys, monkeypatch, config, teacher, status):
+    from rltt_baseline import launch
+
+    _clean_launch_env(monkeypatch)
+    assert launch.main(["--config", str(config), "--dry-run"]) == 0
+    resolved = json.loads(capsys.readouterr().out)
+    ar = resolved["verl_overrides"]["actor_rollout_ref"]
+    assert ar["actor"]["opd"] == {**COEF_DEFAULTS, **LOOPOPD_SECTION, "teacher": teacher}
+    assert ar["loss_agg"] == {"mode": "seq-mean-token-mean", "norm_len": None}
+    # the rollout engine runs 2 loops: the stock vLLM Ouro model decodes from loop 2
+    assert ar["rollout"]["engine_kwargs"] == {"vllm": {"hf_overrides": {"total_ut_steps": 2}}}
+    assert resolved["vendor_args"]["total_ut_steps"] == 4  # the trained model keeps 4 loops
+    assert resolved["reference_policy"].startswith(status)
+
+
+def test_student_loop_refuses_a_clashing_rollout(env):
+    cfg = rcfg.load_config(str(LOOPOPD_CONFIG), ["rollout.kv_layout=decode_last"])
+    args = argparse.Namespace(**OmegaConf.to_container(cfg.args, resolve=True))
+    with pytest.raises(ValueError, match="kv_layout=full"):
+        rcfg.add_opd_overrides(cfg, {}, args)
+
+
 GRPO_K2_ONLINE_CONFIG = paths.config_file("grpo_k2_online_loopcd_1p4b_8gpu.yaml")
 
 
@@ -1078,10 +1166,16 @@ def test_refresh_kl0025_config_is_the_kl003_config_with_threshold_0_025(env):
 
 @pytest.mark.parametrize("stem", ["grpo_k2_loopcd_beta005", "grpo_k2_refresh_kl003_loopcd",
                                   "grpo_k2_refresh_init07_loopcd", "grpo_k2_sharpened"])
-def test_family_2p6b_configs_differ_only_in_the_model(env, stem):
+def test_family_2p6b_configs_differ_only_in_model_and_batch(env, stem):
+    # 2.6B: 32 prompts x 8 = 256 rollouts per step (user 2026-12-12); 1.4B: 64 x 8 = 512
     small, large = _naming_free(f"{stem}_1p4b_8gpu.yaml"), _naming_free(f"{stem}_2p6b_8gpu.yaml")
     assert small.pop("model") == {"num_hidden_layers": 24}
     assert large.pop("model") == {"num_hidden_layers": 48}
+    for cfg, prompts in ((small, 64), (large, 32)):
+        assert cfg["args"].pop("num_prompts_per_batch") == prompts
+        assert cfg["verl_overrides"]["data"].pop("train_batch_size") == prompts
+        actor = cfg["verl_overrides"]["actor_rollout_ref"]["actor"]
+        assert actor.pop("ppo_mini_batch_size") == prompts
     assert small == large
 
 

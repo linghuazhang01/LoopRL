@@ -54,8 +54,11 @@ def objective(config, settings, output, batch):
                              "frozen teacher engine")
         if cfg.full_vocab and "opd_kd" not in output:
             raise ValueError("OPD estimator=full needs opd_kd from the student's forward")
+        # the student: the last loop, or opd.student_loop (LoopOPD / D-LoopOPD; its loss is the
+        # full-vocabulary opd_kd, the sampled-token log-probs are not used)
+        student = -1 if cfg.student_loop is None else cfg.student_loop - 1
         loss, metrics = opd.opd_loss(
-            cfg, ell[..., -1], batch["old_log_probs"], mask, advantages=advantages,
+            cfg, ell[..., student], batch["old_log_probs"], mask, advantages=advantages,
             teacher_log_prob=teacher.float() if cfg.sampled_teacher else None,
             kd=output.get("opd_kd"), loss_agg_mode=mode, row_div=row_div, **clip)
         if cfg.full_vocab:

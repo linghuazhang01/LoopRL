@@ -327,6 +327,54 @@ def test_opd_full_kd_on_the_real_per_loop_outputs(models, divergence):
     assert all(p.grad is None for p in teacher.parameters())
 
 
+@pytest.mark.parametrize("teacher", ["frozen", "online"])
+def test_loopopd_student_loop_on_the_real_per_loop_outputs(models, teacher):
+    """LoopOPD / D-LoopOPD: ``opd_student_loop=2`` gives KL(P^(2) || P^(4)) against the frozen
+    teacher's (or the model's own, stop-gradient) last loop; gradient reaches the backbone."""
+    import copy
+
+    from looprl_method import opd
+    from rltt_baseline.ouro_rltt.rltt_per_loop import kd_divergence
+
+    _, shared = models
+    frozen = copy.deepcopy(shared).eval().requires_grad_(False)
+    rltt = copy.deepcopy(shared)
+    torch.manual_seed(3)
+    with torch.no_grad():
+        for p in rltt.parameters():
+            p.add_(0.01 * torch.randn_like(p))
+    ids, mask, pos, _ = _inputs()
+    settings = opd.OPDSettings(enabled=True, omega=0.0, estimator="full", teacher=teacher,
+                               student_loop=2)
+    window = ids.shape[1] - 1
+    with torch.no_grad():
+        t_hiddens = frozen(input_ids=ids, attention_mask=mask, position_ids=pos, use_cache=False,
+                           return_loop_hidden_states=True).loop_hidden_states
+        _, s_hiddens, _ = rltt.model(input_ids=ids, attention_mask=mask, position_ids=pos,
+                                     use_cache=False)
+    extra = ({} if teacher == "online" else
+             {"opd_teacher_hidden_states": (t_hiddens[0], t_hiddens[-1]),
+              "opd_teacher_lm_head": frozen.lm_head})
+    rltt.zero_grad()
+    out = rltt(input_ids=ids, attention_mask=mask, position_ids=pos, use_cache=False,
+               opd_window=window, **extra, **settings.student_model_kwargs())
+    kd = out.opd_kd["kd"]
+    assert kd.shape == (2, window)
+    source, head = (s_hiddens, rltt.lm_head) if teacher == "online" else (t_hiddens, frozen.lm_head)
+    log_q = F.log_softmax(head(source[-1][:, :-1]).float(), -1)
+    log_p = F.log_softmax(rltt.lm_head(s_hiddens[1][:, :-1]).float(), -1)
+    torch.testing.assert_close(kd.detach(), kd_divergence(log_p, log_q, "reverse"))
+    assert kd.detach().sum() > 0  # loop 2 differs from loop 4
+    loss, _ = opd.opd_full_loss(kd, mask[:, 1:].float())
+    loss.backward()
+    assert rltt.model.layers[0].self_attn.q_proj.weight.grad.abs().sum() > 0
+    assert all(p.grad is None for p in frozen.parameters())
+    with pytest.raises(ValueError, match="opd_student_loop"):
+        rltt(input_ids=ids, attention_mask=mask, position_ids=pos, use_cache=False,
+             opd_window=window, **extra, **{**settings.student_model_kwargs(),
+                                            "opd_student_loop": 5})
+
+
 def test_opd_online_teacher_on_the_real_per_loop_outputs(models):
     """ELPO: ``opd_online_teacher`` takes the teacher from the student's own loop 1 and loop 4
     (stop-gradient) and needs no teacher model; gradient still reaches the backbone."""

@@ -30,7 +30,8 @@ RLTT_CONFIGS = ("rltt_baseline_1p4b_8gpu.yaml", "rltt_baseline.yaml")
 OPD_CONFIGS = ("opd_loopcd_1p4b_8gpu.yaml",)
 # full-vocabulary OPD: LoopOPD's per-response normalisation (user, 2026-11-23)
 OPD_FULL_CONFIGS = ("opd_full_rkl_loopcd_1p4b_8gpu.yaml", "opd_full_fkl_loopcd_1p4b_8gpu.yaml",
-                    "elpo_online_rkl_loopcd_1p4b_8gpu.yaml")
+                    "elpo_online_rkl_loopcd_1p4b_8gpu.yaml",
+                    "loopopd_1p4b_8gpu.yaml", "d_loopopd_1p4b_8gpu.yaml")
 # GRPO + k2 (opd section with rl_coef 1): GRPO's aggregation for both terms, so opd.kd_coef=0 is
 # the GRPO config's loss
 GRPO_K2_CONFIGS = ("grpo_k2_loopcd_1p4b_8gpu.yaml", "grpo_k2_online_loopcd_1p4b_8gpu.yaml",
