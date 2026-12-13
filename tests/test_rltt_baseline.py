@@ -384,6 +384,7 @@ def test_grpo_1p4b_config_matches_2p6b_except_model(env):
 @pytest.mark.parametrize("name", ["rltt_baseline.yaml", "grpo_baseline_8gpu.yaml",
                                   "grpo_baseline_1p4b_8gpu.yaml",
                                   "rltt_baseline_1p4b_8gpu.yaml",
+                                  "rltt_paper_1p4b_8gpu.yaml",
                                   "plc_grpo_loopaux_1p4b_8gpu.yaml",
                                   "plc_grpo_loopaux_nokl_1p4b_8gpu.yaml",
                                   "plc_grpo_loopkd_1p4b_8gpu.yaml",
@@ -578,6 +579,48 @@ def test_each_method_differs_between_sizes_only_in_model_and_batch(env, method):
     pop_prompts_per_step(small, PROMPTS_PER_STEP["1.4B"])
     pop_prompts_per_step(large, PROMPTS_PER_STEP["2.6B"])
     assert small == large, method
+
+
+def test_rltt_paper_config(env):
+    # user 2026-12-13: RLTT at its paper settings (arXiv 2602.10520, Table 6): generations up to
+    # 2,048 tokens, prompts up to 1,024, and the paper's 140 rollout batches of 32 prompts with
+    # accumulation 2 written as 70 steps of 64 prompts. Everything else is the 1.4B RLTT config.
+    # It is not in MATCHED_GROUPS: lengths and run length are shared settings.
+    name = "rltt_paper_1p4b_8gpu.yaml"
+    assert all(name not in group.values() for group in MATCHED_GROUPS.values())
+    paper = OmegaConf.to_container(rcfg.load_config(str(paths.config_file(name))))
+    group = OmegaConf.to_container(rcfg.load_config(str(paths.config_file(
+        MATCHED_GROUPS["1.4B"]["rltt"]))))
+    for key, new, old in (("max_completion_length", 2048, 16384), ("max_prompt_length", 1024, 2048),
+                          ("max_steps", 70, 100)):
+        assert paper["args"].pop(key) == new and group["args"].pop(key) == old, key
+    assert paper["wandb"].pop("run_name") == "rltt-paper-len2048-1p4b"
+    assert group["wandb"].pop("run_name") is None
+    assert "paper-settings" in paper["wandb"].pop("tags")
+    group["wandb"].pop("tags")
+    assert paper == group
+    args = paper["args"]
+    # 70 updates x 64 prompts = the paper's 140 x 32 prompts; one update per step
+    assert args["num_prompts_per_batch"] * 70 == 32 * 140 and args["num_generations"] == 8
+    assert args["gradient_accumulation_steps"] == 1 and args["loop_weighting"] == "exit_pdf"
+    assert args["learning_rate"] == 1e-6 and args["weight_decay"] == 0.1
+    assert args["max_grad_norm"] == 0.1 and args["warmup_ratio"] == 0.1
+
+
+def test_rltt_paper_dry_run(env, capsys, monkeypatch):
+    from rltt_baseline import launch
+
+    for key in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "HF_DATASETS_OFFLINE", "PYTHONPATH"):
+        monkeypatch.setenv(key, "")
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    config = paths.config_file("rltt_paper_1p4b_8gpu.yaml")
+    assert launch.main(["--config", str(config), "--dry-run"]) == 0
+    resolved = json.loads(capsys.readouterr().out)
+    vendor = resolved["vendor_args"]
+    assert vendor["max_completion_length"] == 2048 and vendor["max_prompt_length"] == 1024
+    assert vendor["max_steps"] == 70 and vendor["num_prompts_per_batch"] == 64
+    assert resolved["trainer"] == "rltt"
+    assert resolved["reference_policy"].startswith("none")
 
 
 def test_cliphigher_config_is_the_grpo_config_with_clip_ratio_high(env):

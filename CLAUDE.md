@@ -58,6 +58,7 @@ launcher 会强制检查 `AGENTS.md` 的规则 1、2、4（训练文件 SHA256 �
 | 1.4B / 2.6B：冻结变尖老师（老师 ∝ (P⁽⁴⁾_base)^1.5，没有 loop-1 项） | — | — | `grpo_k2_sharpened_1p4b_8gpu.yaml` / `grpo_k2_sharpened_2p6b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B：冻结 w = 0（老师是 base 自己的第 4 轮） | — | — | `grpo_k2_w0_1p4b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B：GRPO + clip-higher（`clip_ratio_high` 0.28） | `grpo_cliphigher_1p4b_8gpu.yaml` | — | — |
+| 1.4B：RLTT 按原论文设置（**不在对照组里**：生成 2,048、prompt 1,024、70 步；见下） | — | `rltt_paper_1p4b_8gpu.yaml` | — |
 
 组内**允许**不同的只有：
 
@@ -73,6 +74,15 @@ launcher 会强制检查 `AGENTS.md` 的规则 1、2、4（训练文件 SHA256 �
 - 例外（用户 2026-12-02）：`grpo_cliphigher_1p4b_8gpu.yaml` 的 `verl_overrides.actor_rollout_ref.actor.clip_ratio_high: 0.28`
   是它的方法（DAPO clip-higher），登记在测试的 `METHOD_VERL_OVERRIDES`；其余与 GRPO 配置相同
   （`test_cliphigher_config_is_the_grpo_config_with_clip_ratio_high`）。
+
+- 例外（用户 2026-12-13）：`rltt_paper_1p4b_8gpu.yaml` 是 RLTT 按它自己论文的设置（arXiv 2602.10520 Table 6 和
+  `run_rltt.slurm`），因为对照组里 16,384 token 的 RLTT 训飞了。它 = `rltt_baseline_1p4b_8gpu.yaml` 改三个键和 wandb 命名
+  （`test_rltt_paper_config` 检查）：`max_completion_length` 2048、`max_prompt_length` 1024、`max_steps` 70。
+  论文是每批 32 题 × 8、累积 2、140 步；原作循环把 2 批 rollout 拼成一次更新，等于每次更新 64 题、共 70 次更新，
+  verl 0.9.1 路径不支持跨批累积，所以直接写成 64 题 × 8、累积 1、70 步（warmup 7 步）。数据（14,684 条）、模型（1.4B）、
+  KL 关闭、`exit_pdf` 权重仍是我们的（论文：MATH、2.6B、β 1e-3；原作没有参考模型，KL 对 rollout 策略算、每步一次更新时恒为 0）。
+  长度和步数是共享键，所以它**不登记在 `MATCHED_GROUPS`**，曲线不能和 16k 的 run 逐步比较；论文里写成“RLTT，原作设置”，
+  16k 的 RLTT 仍是对照组里的那一行。改 1.4B 的 RLTT 配置时要同步改它。
 
 其余一切（数据、prompt / 生成长度、每步题数 × 采样数、步数、梯度累积、mini-batch、学习率与调度、
 betas、weight decay、梯度裁剪、KL 系数、temperature、seed、vLLM 参数、checkpoint 内容、`model.num_hidden_layers`、

@@ -813,6 +813,25 @@ python -m rltt_baseline.launch --config configs/opd_full_rkl_loopcd_1p4b_8gpu.ya
 
 消融（命令行覆盖，各起一个 `wandb.run_name`）：`opd.omega=0.3`、`opd.omega=0`（老师 = base 第 4 轮，检查代码路径）。
 
+#### RLTT 按原论文设置（`configs/rltt_paper_1p4b_8gpu.yaml`）
+
+用户 2026-12-13 要求：对照组里生成 16,384 token 的 RLTT 训飞了，这份配置按 RLTT 论文（arXiv 2602.10520 Table 6）
+的长度和训练量跑。它等于 `rltt_baseline_1p4b_8gpu.yaml` 改三项：
+
+| 键 | 这份配置 | 对照组 | 依据 |
+|---|---|---|---|
+| `max_completion_length` | 2048 | 16384 | 论文 Table 6 |
+| `max_prompt_length` | 1024 | 2048 | 原作 `run_rltt.slurm` 默认值 |
+| `max_steps` | 70 | 100 | 论文 140 批 × 32 题、累积 2 = 70 次更新 × 64 题 |
+
+其余（64 题 × 8 条、lr 1e-6、weight decay 0.1、梯度裁剪 0.1、`exit_pdf` 权重、KL 关闭、训练集 14,684 条、seed 42）不变。
+它不在对照组里，曲线不能和 16k 的 run 逐步比较。
+
+```bash
+python -m rltt_baseline.launch --config configs/rltt_paper_1p4b_8gpu.yaml --dry-run
+bash scripts/run_train.sh configs/rltt_paper_1p4b_8gpu.yaml
+```
+
 #### LoopOPD / D-LoopOPD 基线（`configs/loopopd_1p4b_8gpu.yaml`、`configs/d_loopopd_1p4b_8gpu.yaml`，`opd.student_loop: 2`）
 
 Wang et al.（arXiv 2610.10623）的两种无奖励跨轮蒸馏，用户 2026-12-12 要求实现，作为 1.4B 的基线：

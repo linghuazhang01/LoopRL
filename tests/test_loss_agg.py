@@ -25,7 +25,8 @@ EXTRAP_CONFIGS = ("extrap_grpo_loopcd_1p4b_8gpu.yaml",)
 PLC_CONFIGS = ("plc_grpo_loopaux_1p4b_8gpu.yaml", "plc_grpo_loopaux_nokl_1p4b_8gpu.yaml",
                "plc_grpo_loopkd_1p4b_8gpu.yaml", "plc_grpo_loopkd_rev_1p4b_8gpu.yaml",
                "plc_grpo_loopaux_nocap_refkl_1p4b_8gpu.yaml")
-RLTT_CONFIGS = ("rltt_baseline_1p4b_8gpu.yaml", "rltt_baseline.yaml")
+RLTT_CONFIGS = ("rltt_baseline_1p4b_8gpu.yaml", "rltt_baseline.yaml",
+                "rltt_paper_1p4b_8gpu.yaml")
 # OPD: Dr. GRPO like PLC (every token weighs the same: the sequence-level reverse KL)
 OPD_CONFIGS = ("opd_loopcd_1p4b_8gpu.yaml",)
 # full-vocabulary OPD: LoopOPD's per-response normalisation (user, 2026-11-23)
