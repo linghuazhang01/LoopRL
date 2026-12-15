@@ -401,6 +401,7 @@ def test_grpo_1p4b_config_matches_2p6b_except_model(env):
                                   "grpo_k2_online_loopcd_1p4b_8gpu.yaml",
                                   "grpo_k2_loopcd_beta005_1p4b_8gpu.yaml",
                                   "opd_k2_loopcd_beta005_1p4b_8gpu.yaml",
+                                  "opd_k2_loopcd_1p4b_8gpu.yaml",
                                   "opd_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml",
                                   "grpo_k2_refresh_kl003_loopcd_1p4b_8gpu.yaml",
                                   "grpo_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml",
@@ -453,6 +454,8 @@ MATCHED_GROUPS = {
              "grpo_k2_beta005": "grpo_k2_loopcd_beta005_1p4b_8gpu.yaml",  # frozen anchor (tpw90n1q)
              # ... without the GRPO term (user 2026-12-07: ablation of the reward term)
              "opd_k2_beta005": "opd_k2_loopcd_beta005_1p4b_8gpu.yaml",
+             # ... and without beta: the pure OPD loss, kd_coef 1 (user 2026-12-15)
+             "opd_k2": "opd_k2_loopcd_1p4b_8gpu.yaml",
              # refreshed anchor (main): fixed KL 0.03 | 0.7 x the first 5 steps' KL
              "grpo_k2_refresh_kl003": "grpo_k2_refresh_kl003_loopcd_1p4b_8gpu.yaml",
              # ... with KL 0.025 (user 2026-12-06): fewer refreshes, no cap; 1.4B only

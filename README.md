@@ -905,6 +905,7 @@ run `tpw90n1q`（commit 8d700bc，`grpo_k2_loopcd_1p4b_8gpu.yaml` + `opd.kd_coef
 |---|---|---|---|
 | Ours，冻结锚 | `grpo_k2_loopcd_beta005_1p4b_8gpu.yaml` | `grpo_k2_loopcd_beta005_2p6b_8gpu.yaml` | — |
 | 只蒸馏：冻结锚去掉 GRPO 项（用户 2026-12-07，奖励项的消融；奖励只记录，不进 loss） | `opd_k2_loopcd_beta005_1p4b_8gpu.yaml` | — | `rl_coef: 0.0` |
+| 纯 OPD：上一行去掉 β（用户 2026-12-15；loss = k2 项，系数 1） | `opd_k2_loopcd_1p4b_8gpu.yaml` | — | `rl_coef: 0.0`、`kd_coef: 1.0` |
 | Ours，刷新锚（主方法），固定阈值 | `grpo_k2_refresh_kl003_loopcd_1p4b_8gpu.yaml` | `grpo_k2_refresh_kl003_loopcd_2p6b_8gpu.yaml` | `teacher: refresh`、`refresh_threshold: 0.03`、`refresh_window: 5` |
 | Ours，刷新锚（主方法），相对阈值 | `grpo_k2_refresh_init07_loopcd_1p4b_8gpu.yaml` | `grpo_k2_refresh_init07_loopcd_2p6b_8gpu.yaml` | `teacher: refresh`、`refresh_ratio: 0.7`、`refresh_window: 5` |
 | Ours，刷新锚，固定阈值 0.025（用户 2026-12-06） | `grpo_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml` | — | `teacher: refresh`、`refresh_threshold: 0.025`、`refresh_window: 5` |

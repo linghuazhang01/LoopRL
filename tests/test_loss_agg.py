@@ -49,7 +49,7 @@ GRPO_K2_CONFIGS = ("grpo_k2_loopcd_1p4b_8gpu.yaml", "grpo_k2_online_loopcd_1p4b_
 # the frozen-anchor config without the GRPO term (opd.rl_coef 0, user 2026-12-07) and the
 # refreshed-anchor (kappa 0.025) one (user 2026-12-09): the same aggregation as their GRPO + k2
 # base configs
-OPD_K2_CONFIGS = ("opd_k2_loopcd_beta005_1p4b_8gpu.yaml",
+OPD_K2_CONFIGS = ("opd_k2_loopcd_beta005_1p4b_8gpu.yaml", "opd_k2_loopcd_1p4b_8gpu.yaml",
                   "opd_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml")
 DRGRPO = LossAggSettings(mode="drgrpo", norm_len=16384)
 SEQ = LossAggSettings(mode="seq-mean-token-mean")

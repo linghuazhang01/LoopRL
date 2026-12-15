@@ -51,6 +51,7 @@ launcher 会强制检查 `AGENTS.md` 的规则 1、2、4（训练文件 SHA256 �
 | 1.4B：GRPO + k2，实时老师（当前模型的 LoopCD 分布，stop-gradient，β = 0.05） | — | — | `grpo_k2_online_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B / 2.6B：合并论文 Ours，冻结锚（GRPO + k2，β = 0.05，w = 0.5；1.4B 即 run `tpw90n1q` 的设置） | — | — | `grpo_k2_loopcd_beta005_1p4b_8gpu.yaml` / `grpo_k2_loopcd_beta005_2p6b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B：只蒸馏（冻结锚的配置去掉 GRPO 项，`opd.rl_coef` 0；用户 2026-12-07：奖励项的消融） | — | — | `opd_k2_loopcd_beta005_1p4b_8gpu.yaml`（方法段 `opd`） |
+| 1.4B：纯 OPD（上一行去掉 β：`opd.kd_coef` 1，loss 就是 k2 项；用户 2026-12-15） | — | — | `opd_k2_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B / 2.6B：合并论文主方法，刷新锚，固定阈值（同上，`teacher: refresh`，最近 5 步平均 KL < 0.03） | — | — | `grpo_k2_refresh_kl003_loopcd_1p4b_8gpu.yaml` / `grpo_k2_refresh_kl003_loopcd_2p6b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B / 2.6B：合并论文主方法，刷新锚，相对阈值（同上，最近 5 步平均 KL < 0.7 × 前 5 步平均） | — | — | `grpo_k2_refresh_init07_loopcd_1p4b_8gpu.yaml` / `grpo_k2_refresh_init07_loopcd_2p6b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B：刷新锚，固定阈值 0.025（同上，最近 5 步平均 KL < 0.025；用户 2026-12-06：阈值调低、刷新自然变少，不设刷新上限） | — | — | `grpo_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
@@ -217,6 +218,13 @@ betas、weight decay、梯度裁剪、KL 系数、temperature、seed、vLLM 参�
     - `opd.rl_coef: 0.0`（`opd_k2_loopcd_beta005_1p4b_8gpu.yaml`，用户 2026-12-07：奖励项的消融）：只蒸馏，
       loss = 0.05 × k2 项。`tests/test_opd.py` 检查它与冻结锚配置只差 `opd.rl_coef` 和 wandb 命名。结果奖励照常
       计算和记录，但不进入 loss；wandb 的 `loss/pg` 为 0。改冻结锚配置时要同步改它。
+    - `opd.kd_coef: 1.0`（`opd_k2_loopcd_1p4b_8gpu.yaml`，用户 2026-12-15）：纯 OPD，= 上面的只蒸馏配置把 β 从 0.05 改成 1、
+      换 wandb 命名（`tests/test_opd.py` 检查）。起因是 benchmark 上奖励项没有带来可检测的增益，无奖励的 loss 不再需要
+      只用来和 GRPO 项配平的 β。梯度方向相同、大 20 倍；AdamW 对梯度的常数倍不敏感，差别只来自 ε 和梯度裁剪
+      （β = 0.05 的 GRPO + k2 run 裁剪前范数 0.1–0.8，这里预计每步都超过裁剪阈值），所以训练预计接近但不等于
+      β = 0.05 的只蒸馏 run，两者分开报告。走 `pure_distillation` 分支，wandb 的 `loss/kd` 是 k2 项本身、`loss/pg` 为 0。
+      刷新阈值按 k1 计，不受 β 影响；刷新锚的纯 OPD 用 `opd_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml` 加
+      `opd.kd_coef=1.0` 覆盖。改只蒸馏配置时要同步改它。
     - `opd.rl_coef: 0.0` + 刷新锚（`opd_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml`，用户 2026-12-09：刷新锚下奖励项的消融）：
       = `grpo_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml` 改 `rl_coef: 0`、换 wandb 命名；也 = 上面的只蒸馏配置加
       `teacher: refresh`、`refresh_threshold: 0.025`、`refresh_window: 5`（`tests/test_opd.py` 两边都检查）。和冻结的那一对合起来

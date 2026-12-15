@@ -1083,6 +1083,42 @@ def test_opd_k2_config_is_the_frozen_anchor_config_without_the_grpo_term(env):
     assert cfg.wandb.run_name == "opd-k2-loopcd-w0.5-beta0.05-1p4b"
 
 
+def test_pure_opd_config_is_the_distillation_only_config_without_beta(env):
+    # user 2026-12-15: the reward-free loss written without beta (kd_coef 1): only opd.kd_coef
+    # and the wandb naming differ from the beta = 0.05 distillation-only config
+    name = "opd_k2_loopcd_1p4b_8gpu.yaml"
+    new, base = _naming_free(name), _naming_free("opd_k2_loopcd_beta005_1p4b_8gpu.yaml")
+    assert new["opd"].pop("kd_coef") == 1.0 and base["opd"].pop("kd_coef") == 0.05
+    assert new == base
+    cfg = rcfg.load_config(str(paths.config_file(name)))
+    s = rcfg.opd_settings(cfg)
+    assert s == opd.OPDSettings(**{**BETA005_SECTION, "rl_coef": 0.0, "kd_coef": 1.0})
+    assert s.pure_distillation and s.estimator == "k2" and s.teacher == "frozen"
+    assert rcfg.loss_agg_settings(cfg).mode == "seq-mean-token-mean"
+    assert cfg.wandb.run_name == "opd-k2-loopcd-w0.5-1p4b"
+
+
+def test_pure_opd_loss_is_20_times_the_beta_0_05_loss():
+    # the same k2 term, coefficient 1 instead of 0.05: loss and gradient scale by exactly 20
+    torch.manual_seed(0)
+    logits = torch.randn(3, 5, requires_grad=True)
+    log_prob = -F.softplus(logits)
+    teacher, old = torch.randn(3, 5), torch.randn(3, 5)
+    mask = torch.ones(3, 5)
+    base = dict(enabled=True, estimator="k2", rl_coef=0.0)
+    grads = {}
+    for coef in (1.0, 0.05):
+        s = opd.OPDSettings.from_mapping({**base, "kd_coef": coef})
+        loss, metrics = opd.opd_loss(s, log_prob, old, mask, 0.2, teacher_log_prob=teacher,
+                                     advantages=torch.zeros(3, 5),
+                                     loss_agg_mode="seq-mean-token-mean")
+        assert metrics["loss_term/pg"] == 0.0
+        assert metrics["loss_term/kd"] == pytest.approx(loss.item())
+        grads[coef] = (loss.item(), torch.autograd.grad(loss, logits, retain_graph=True)[0])
+    assert grads[1.0][0] == pytest.approx(20 * grads[0.05][0], rel=1e-5)
+    torch.testing.assert_close(grads[1.0][1], 20 * grads[0.05][1], rtol=1e-5, atol=1e-8)
+
+
 def test_opd_k2_dry_run(env, capsys, monkeypatch):
     from rltt_baseline import launch
 
