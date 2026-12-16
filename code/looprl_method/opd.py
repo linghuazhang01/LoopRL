@@ -30,15 +30,18 @@ the "refreshed teacher" ablation of the frozen teacher.
 
 ``teacher: refresh`` (the merged paper's main method, user 2026-12-02; rule revised 2026-12-03)
 starts from the frozen teacher and moves its anchor in steps: the driver
-(``looprl_method.refresh``) measures the k1 mean D of KL(P^(4) || pi_T) on every step's rollouts;
+(``looprl_method.refresh``) measures the token mean D of the estimator's own divergence on every
+step's rollouts (``refresh_statistic``: k1 of KL(P^(4) || pi_T) for ``sampled`` / ``k2``, the
+exact full-vocabulary KL for ``full``, the renormalised top-k KL for ``topk``; user 2026-12-16);
 when the mean of D over the latest ``refresh_window`` (W = 5) steps of the current phase falls below
 a threshold kappa, the actor's current weights are written to a model directory at the start of
 the next step and the teacher engine is rebuilt from it (anchor <- theta), so the teacher becomes
 the current model's LoopCD distribution, frozen until the next refresh. kappa is fixed for the run:
 ``refresh_threshold`` (an absolute KL, e.g. 0.03) or ``refresh_ratio`` c (kappa = c * the mean D of
 the run's first W steps); exactly one of the two is set. Every phase uses the same w (no cap on the
-accumulated extrapolation, user decision). Sampled-token estimators only. Design and the
-calibration: ``plan/method_story_refresh.md`` 4.3.
+accumulated extrapolation, user decision). ``sampled`` / ``k2`` rebuild the CPU-offloaded teacher
+engine; ``full`` / ``topk`` reload every rank's unsharded teacher copy from the anchor directory.
+Design and the calibration (on k1): ``plan/method_story_refresh.md`` 4.3.
 
 ``sharpen_only: true`` (the "sharpened teacher" control) drops the reference loop:
 log pi_T = log_softmax((1 + w) log P^(4)_a / temperature), the anchor's last loop sharpened by the
@@ -59,7 +62,7 @@ reverse KL of P^(l) is taken on those prefixes against the terminal loop L,
 with the response-wise normalisation of the paper (``loss_agg: seq-mean-token-mean``) and no
 reward. The paper uses l = 2, L = 4. ``full`` estimator and pure distillation only.
 
-Three estimators of the per-position divergence (``estimator``):
+Four estimators of the per-position divergence (``estimator``):
 
 - ``sampled`` (reverse KL only): on every response token y_j,
 
@@ -78,6 +81,17 @@ Three estimators of the per-position divergence (``estimator``):
   computed inside the student's training forward (``rltt_per_loop.opd_full_kd``) from the hidden
   states of a frozen teacher model that every actor rank holds (``verl09_workers``).
 
+- ``topk`` (user 2026-12-16): ``full`` restricted to the teacher's ``topk`` (k = 32 in the
+  configs) most likely tokens at every visited prefix, both distributions renormalised on that set
+  S_k(s) = top-k of pi_T(.|s):
+
+      p~(v) = P^(4)(v|s) / P^(4)(S_k|s),   q~(v) = pi_T(v|s) / pi_T(S_k|s),   v in S_k
+      reverse: KL(p~ || q~),   forward: KL(q~ || p~),   loss = agg_j[ KL_j ]
+
+  Same forward path and teacher model as ``full`` (``rltt_per_loop.topk_renormalized``). The
+  gradient reaches the student's logits on S_k only, so the student's mass outside the teacher's
+  top-k is not penalised; ``opd/student_topk_mass`` and ``opd/full_reverse_kl`` monitor it.
+
 - ``k2`` (reverse KL only; KDRL, Xu et al., arXiv 2506.02208, Eq. 6): on every response token,
 
       R_j = log pi_T(y_j) - log P^(4)(y_j),   loss = agg_j[ R_j^2 / 2 ]
@@ -87,7 +101,7 @@ Three estimators of the per-position divergence (``estimator``):
   of KL(P^(4)(.|s) || pi_T(.|s)) (the value of R^2 / 2 is a biased KL estimate, its gradient is
   not). Same teacher engine as ``sampled``; no PPO ratio or clip (one update per step).
 
-All three use the token's own term only (no reward-to-go over later tokens) on the student's own
+All four use the token's own term only (no reward-to-go over later tokens) on the student's own
 trajectories.
 
 Reward. ``rl_coef`` (default 0) adds GRPO on the batch's outcome advantages, the same element-wise
@@ -109,7 +123,10 @@ import torch
 
 from rltt_baseline import plc
 
-ESTIMATORS = ("sampled", "full", "k2")
+ESTIMATORS = ("sampled", "full", "k2", "topk")
+# computed inside the student's training forward from the vocabulary logits (opd_kd): the exact
+# full-vocabulary KL, or the KL renormalised on the teacher's top-k tokens
+VOCAB_ESTIMATORS = ("full", "topk")
 # frozen initial model | the current model (stop-gradient) | anchor refreshed by a KL threshold
 TEACHERS = ("frozen", "online", "refresh")
 SAMPLED_TOKEN_ESTIMATORS = ("sampled", "k2")   # need the teacher's sampled-token log-probs
@@ -138,6 +155,8 @@ class OPDSettings:
     # LoopOPD / D-LoopOPD: the student (and the loop vLLM samples from) is this intermediate loop
     # (1-based, < the model's loops) instead of the last loop; None = the last loop
     student_loop: Optional[int] = None
+    # estimator topk only (and required there): k, the teacher's most likely tokens per position
+    topk: Optional[int] = None
 
     @classmethod
     def from_mapping(cls, values: Optional[Mapping]) -> "OPDSettings":
@@ -160,9 +179,9 @@ class OPDSettings:
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 raise TypeError(f"opd.{name} must be a number, got {value!r}")
             merged[name] = float(value)
-        for name in ("ref_loop", "refresh_window", "student_loop"):
+        for name in ("ref_loop", "refresh_window", "student_loop", "topk"):
             value = merged[name]
-            if value is None and name == "student_loop":
+            if value is None and name in ("student_loop", "topk"):
                 continue
             if isinstance(value, bool) or not isinstance(value, int):
                 raise TypeError(f"opd.{name} must be an integer, got {value!r}")
@@ -183,6 +202,13 @@ class OPDSettings:
         if self.divergence not in DIVERGENCES:
             raise ValueError(f"opd.divergence must be one of {DIVERGENCES}, got "
                              f"{self.divergence!r}")
+        if self.estimator == "topk":
+            if self.topk is None or self.topk < 2:
+                raise ValueError("opd.estimator=topk needs opd.topk, an integer >= 2 (the number "
+                                 f"of teacher tokens per position), got {self.topk!r}")
+        elif self.topk is not None:
+            raise ValueError(f"opd.topk only applies to opd.estimator=topk (estimator is "
+                             f"{self.estimator!r})")
         if self.estimator in SAMPLED_TOKEN_ESTIMATORS and self.divergence != "reverse":
             raise ValueError(f"opd.estimator={self.estimator} estimates the reverse KL only (the "
                              "student samples the tokens); use opd.estimator=full for the forward "
@@ -205,7 +231,7 @@ class OPDSettings:
             if total_loops is not None and self.student_loop >= total_loops:
                 raise ValueError(f"opd.student_loop must be < the {total_loops} loops of the "
                                  "model (the last loop is the default student)")
-            if not self.full_vocab:
+            if self.estimator != "full":
                 raise ValueError("opd.student_loop (LoopOPD / D-LoopOPD) is implemented for "
                                  "opd.estimator=full (the full-vocabulary KL of the paper)")
             if self.teacher not in ("frozen", "online"):
@@ -226,10 +252,6 @@ class OPDSettings:
                 self.refresh_rule()
             except ValueError as err:
                 raise ValueError(f"opd.{given[0]}: {err}") from None
-            if not self.sampled_teacher:
-                raise ValueError("opd.teacher=refresh is implemented for the sampled-token "
-                                 f"estimators {SAMPLED_TOKEN_ESTIMATORS} (the refreshed anchor "
-                                 "rebuilds the teacher engine)")
             if self.omega == 0:
                 raise ValueError("opd.teacher=refresh with opd.omega=0: after a refresh the "
                                  "teacher is the student itself")
@@ -246,7 +268,9 @@ class OPDSettings:
 
     @property
     def full_vocab(self) -> bool:
-        return self.estimator == "full"
+        """The divergence is computed in the student's training forward from the vocabulary
+        logits (``opd_kd``): estimators ``full`` and ``topk``."""
+        return self.estimator in VOCAB_ESTIMATORS
 
     @property
     def refresh_teacher(self) -> bool:
@@ -259,6 +283,12 @@ class OPDSettings:
         from looprl_method.refresh import RefreshRule
         return RefreshRule(window=self.refresh_window, threshold=self.refresh_threshold,
                            ratio=self.refresh_ratio)
+
+    @property
+    def refresh_statistic(self) -> str:
+        """D_t of ``teacher: refresh`` (``looprl_method.refresh.STATISTICS``): the estimator's own
+        divergence, k1 on the sampled tokens for ``sampled`` / ``k2``."""
+        return "kl_k1_token_mean" if self.sampled_teacher else f"kl_{self.estimator}_token_mean"
 
     @property
     def online_teacher(self) -> bool:
@@ -274,7 +304,8 @@ class OPDSettings:
 
     @property
     def frozen_teacher_model(self) -> bool:
-        """Every actor rank holds a frozen copy of the initial model (``full``, frozen teacher)."""
+        """Every actor rank holds a copy of the initial model (``full`` / ``topk`` with the frozen
+        or the refreshed teacher; a refresh reloads it from the anchor directory)."""
         return self.full_vocab and not self.online_teacher
 
     @property
@@ -299,6 +330,8 @@ class OPDSettings:
             kwargs.update(opd_online_teacher=True, opd_ref_loop=self.ref_loop)
         if self.student_loop is not None:  # only then: older model directories lack the keyword
             kwargs["opd_student_loop"] = self.student_loop
+        if self.topk is not None:  # likewise (model directories before 2026-12-16)
+            kwargs["opd_topk"] = self.topk
         return kwargs
 
     def teacher_model_kwargs(self) -> dict:
@@ -319,7 +352,7 @@ class OPDSettings:
             source = "teacher: the current model, stop-gradient"
         elif self.refresh_teacher:
             source = ("teacher: anchor refreshed to the current model when "
-                      + self.refresh_rule().describe())
+                      + self.refresh_rule().describe(self.refresh_statistic))
         else:
             source = "teacher: frozen initial model"
         form = ("sharpened anchor last loop, no reference loop" if self.sharpen_only
@@ -327,7 +360,8 @@ class OPDSettings:
         student = ("" if self.student_loop is None
                    else f" student_loop={self.student_loop} (rollouts and student: loop "
                         f"{self.student_loop})")
-        return (f"omega={self.omega} ref_loop={self.ref_loop} estimator={self.estimator} "
+        topk = "" if self.topk is None else f" topk={self.topk}"
+        return (f"omega={self.omega} ref_loop={self.ref_loop} estimator={self.estimator}{topk} "
                 f"divergence={self.divergence} rl_coef={self.rl_coef} kd_coef={self.kd_coef} "
                 f"teacher={self.teacher} ({source}; {form}){student}")
 
@@ -343,9 +377,13 @@ def opd_full_loss(kd: torch.Tensor, response_mask: torch.Tensor, loss_agg_mode: 
 @torch.no_grad()
 def opd_full_stats(kd: torch.Tensor, kl_other: torch.Tensor, teacher_entropy: torch.Tensor,
                    top1_agree: torch.Tensor, settings: "OPDSettings",
-                   response_mask: torch.Tensor) -> Dict[str, float]:
+                   response_mask: torch.Tensor,
+                   topk_stats: Optional[Mapping[str, torch.Tensor]] = None) -> Dict[str, float]:
     """Token means over the response of both KL directions, the teacher's entropy and the
-    student / teacher top-1 agreement (full-vocabulary estimator)."""
+    student / teacher top-1 agreement (``full`` and ``topk`` estimators). With ``topk`` the two
+    KL directions are those of the renormalised top-k distributions, and ``topk_stats``
+    (``rltt_per_loop.OPD_TOPK_STATS``) adds ``opd/full_reverse_kl`` and the student's and teacher's
+    mass on the teacher's top-k set."""
     mask = response_mask.float()
     denom = mask.sum().clamp_min(1.0)
 
@@ -358,6 +396,7 @@ def opd_full_stats(kd: torch.Tensor, kl_other: torch.Tensor, teacher_entropy: to
         "opd/forward_kl": mean(forward),
         "opd/teacher_entropy": mean(teacher_entropy),
         "opd/top1_agree": mean(top1_agree),
+        **{f"opd/{name}": mean(value) for name, value in (topk_stats or {}).items()},
     }
 
 
@@ -410,7 +449,8 @@ def opd_loss(settings: "OPDSettings", log_prob: torch.Tensor, old_log_prob: torc
     """``rl_coef * GRPO(advantages) + kd_coef * D`` on the last loop.
 
     ``D`` is the estimator's divergence term: ``opd_policy_loss`` (``sampled``, needs
-    ``teacher_log_prob``), ``opd_full_loss`` (``full``, needs the student forward's ``kd``) or
+    ``teacher_log_prob``), ``opd_full_loss`` (``full`` / ``topk``, needs the student forward's
+    ``kd``) or
     ``opd_k2_loss`` (``k2``, needs ``teacher_log_prob``). With ``rl_coef = 0, kd_coef = 1`` the
     loss and metrics are exactly those of the estimator alone (the original OPD). Otherwise the
     metrics report ``loss_term/pg`` (the weighted GRPO term) and ``loss_term/kd`` (the weighted
@@ -423,7 +463,8 @@ def opd_loss(settings: "OPDSettings", log_prob: torch.Tensor, old_log_prob: torc
                          "frozen teacher engine")
     if settings.full_vocab:
         if kd is None:
-            raise ValueError("OPD estimator=full needs opd_kd from the student's forward")
+            raise ValueError(f"OPD estimator={settings.estimator} needs opd_kd from the "
+                             "student's forward")
         kd_loss, kd_metrics = opd_full_loss(kd, response_mask, loss_agg_mode, row_div)
     elif settings.estimator == "k2":
         kd_loss, kd_metrics = opd_k2_loss(log_prob, teacher_log_prob, response_mask,

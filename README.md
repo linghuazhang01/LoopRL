@@ -776,6 +776,11 @@ python -m rltt_baseline.launch --config configs/extrap_grpo_loopcd_1p4b_8gpu.yam
   - 两种都只用当前位置自己这一项，不累加后续 token。
   - `k2`（用户 2026-11-23 要求，KDRL 的估计）：R_j = log π_T(y_j) − log P⁽⁴⁾(y_j)，loss = agg[½R_j²]。
     梯度 −R_j·∇log P⁽⁴⁾(y_j)，期望等于反向 KL 的梯度；没有 PPO 比率和截断，老师引擎与 `sampled` 相同。
+  - `topk`（用户 2026-12-16）：`full` 限制在每个位置老师概率最高的 `opd.topk` 个 token 上（配置里 k = 32），
+    学生和老师都在这个集合上重新归一化，loss = agg[KL(p̃ ‖ q̃)]（`divergence: reverse`；也支持 `forward`）。
+    前向路径和老师模型与 `full` 相同（`rltt_per_loop.topk_renormalized`）。梯度只到达集合内的学生 logits，
+    学生放在集合外的概率不受惩罚；wandb 另记 `opd/full_reverse_kl`（全词表反向 KL，不优化）、
+    `opd/student_topk_mass`、`opd/teacher_topk_mass`，`opd/reverse_kl` / `opd/forward_kl` 是归一化后的 top-k 散度。
   - 默认**奖励不进入目标**：driver 照常评分（`reasoning/*`）、计算 GRPO advantage，但 loss 不用。
 - **GRPO 项**：`opd.rl_coef`（默认 0）和 `opd.kd_coef`（β，默认 1），loss = rl_coef·GRPO(结果 advantage) + kd_coef·散度项。
   默认值下 loss 与原 OPD 逐位相同。`grpo_k2_loopcd_1p4b_8gpu.yaml`（用户 2026-11-23 要求）：`estimator: k2`、
@@ -797,7 +802,7 @@ python -m rltt_baseline.launch --config configs/extrap_grpo_loopcd_1p4b_8gpu.yam
   - `verl09_losses.py`：两种 loss 的分支。
 - **只支持 verl 0.9.1**：verl 0.6.1 下，dry-run 照常输出，真正启动时拒绝。
 - **`LOOPRL_MODEL_DIR` 要用 `prepare_model` 重建**：sampled 需要 `return_extrap_log_probs`，full 需要
-  `return_loop_hidden_states` / `return_opd_kd`。
+  `return_loop_hidden_states` / `return_opd_kd`，topk 另需 `opd_topk`（2026-12-16 加入）。
 - dry-run 的 `reference_policy`：sampled 以 `opd teacher:` 开头，full 以 `opd teacher (full vocabulary)` 开头。
   每步多一次冻结模型的逐轮前向，耗时不能和 GRPO 直接比较。
 - 监控：
@@ -895,6 +900,31 @@ python -m rltt_baseline.launch --config configs/elpo_online_rkl_loopcd_1p4b_8gpu
 python -m rltt_baseline.launch --config configs/grpo_k2_online_loopcd_1p4b_8gpu.yaml --dry-run
 ```
 
+#### 纯 OPD 的四种估计，每题 1 条，1.4B / 2.6B（用户 2026-12-16）
+
+同一个老师（冻结 base 的 LoopCD，w = 0.5，参照轮 1）、同一个学生（第 4 轮）、同一种聚合（`seq-mean-token-mean`）、
+没有奖励项（`rl_coef: 0`、`kd_coef: 1`），只差 `opd.estimator`（`tests/test_opd_estimators.py` 检查）：
+
+| 估计 | 配置（`_1p4b` / `_2p6b`） | 每个回答位置上的项 |
+|---|---|---|
+| 采样 token 反向 KL 作 RL 奖励 | `opd_sampled_n1_loopcd_{1p4b,2p6b}_8gpu.yaml` | A_j = sg[log π_T − log P⁽⁴⁾_old](y_j)，PPO 目标 |
+| k2（KDRL），组内基准 | `opd_k2_n1_loopcd_{1p4b,2p6b}_8gpu.yaml` | ½(log π_T − log P⁽⁴⁾)²(y_j) |
+| 老师 top-32 上的反向 KL，重新归一化 | `opd_topk32_rkl_n1_loopcd_{1p4b,2p6b}_8gpu.yaml` | KL(p̃ ‖ q̃)，在 π_T 的 top-32 上 |
+| 全词表反向 KL | `opd_full_rkl_n1_loopcd_{1p4b,2p6b}_8gpu.yaml` | KL(P⁽⁴⁾ ‖ π_T) |
+
+- 纯 OPD 不需要组内基线，所以每题只采 1 条：每步 512 题 × 1（`num_generations: 1`、`num_prompts_per_batch` /
+  `data.train_batch_size` / `ppo_mini_batch_size` 512），每步 rollout 条数和 1.4B 组相同。其余共享参数与 1.4B 组相同
+  （`opd_k2_n1` 与 `opd_k2_loopcd_1p4b_8gpu.yaml` 只差这四个键和 wandb 命名）。因为批的组成是共享键，这组**不登记在
+  `MATCHED_GROUPS`**，曲线不能和 64 × 8 的 run 逐步比较；100 步共 51,200 题，约过 3.5 遍训练集。
+- 刷新锚版本（用户 2026-12-16）：每份另有 `opd_<估计>_refresh_kl0025_n1_loopcd_1p4b_8gpu.yaml`（κ 0.025）和
+  `opd_<估计>_refresh_kl003_n1_loopcd_2p6b_8gpu.yaml`（κ 0.03），只多 `teacher: refresh`、`refresh_threshold`、`refresh_window: 5`。
+  D 用各自的估计：sampled / k2 用 k1，full 用全词表 KL，topk 用 top-32 重新归一化的 KL。κ 是按 64 × 8、β = 0.05 的 run 上的 k1
+  定的，没有在这组上标定。
+- 2.6B：每步 256 题 × 1（= 2.6B 组每步的 256 条），48 层；每份与对应的 1.4B 份只差模型和每步题数，与两组之间的差别相同。
+  100 步共 25,600 题，约 1.7 遍。全词表和 top-k 两份每卡持有约 10.6 GB 的 float32 老师。
+- 每步一次更新时比率恒为 1，`sampled` 与 `k2` 的梯度在数学上相同，差别只来自 `old_log_probs` 与训练前向的数值路径。
+- 每题 1 条时 verl 的 GRPO advantage 就是原始分数（组均值 0、标准差 1），loss 不用它；奖励照常记录（`reasoning/*`）。
+
 #### 合并论文的配置族（用户 2026-12-02）
 
 全部是 GRPO + k2（只蒸馏的那一份去掉 GRPO 项）、β = 0.05、w = 0.5、参照轮 1，loss 聚合 `seq-mean-token-mean`。冻结锚的 1.4B 结果复用 wandb
@@ -914,6 +944,10 @@ run `tpw90n1q`（commit 8d700bc，`grpo_k2_loopcd_1p4b_8gpu.yaml` + `opd.kd_coef
 | 冻结 w = 0 | `grpo_k2_w0_1p4b_8gpu.yaml` | — | `omega: 0.0` |
 | GRPO + clip-higher | `grpo_cliphigher_1p4b_8gpu.yaml` | — | `clip_ratio_high: 0.28`（GRPO 配置） |
 
+- **D 跟着估计走**（用户 2026-12-16）：`sampled` / `k2` 用采样 token 的 k1（下面的描述）；`full` 用全词表散度、`topk` 用
+  top-k 重新归一化后的散度，都是 loss 自己的逐位置项，在训练前向里按 token 求和再除以 token 数（wandb：`opd_refresh/kl_full`、
+  `opd_refresh/kl_topk`）。`full` / `topk` 刷新时每卡从锚目录重新加载老师副本。κ 的标定都基于 k1；全词表反向 KL 与 k1 期望相同，
+  top-k 散度的量级没有标定。
 - **刷新规则**（`code/looprl_method/refresh.py`，用户 2026-12-03 改定）：每步在 rollout 上算 D = k1 均值
   （log P⁽⁴⁾_old − log π_T），每步比较当前阶段最近 5 步 D 的平均与阈值 κ；低于 κ 时，下一步开始前把 actor 当前权重写到
   `<output>/opd_refresh/anchor_after_step_<t>`，再用它重建老师引擎。κ 全程固定：固定阈值版是 0.03；相对阈值版是

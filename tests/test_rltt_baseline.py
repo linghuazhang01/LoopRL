@@ -412,7 +412,24 @@ def test_grpo_1p4b_config_matches_2p6b_except_model(env):
                                   "grpo_k2_loopcd_beta005_2p6b_8gpu.yaml",
                                   "grpo_k2_refresh_kl003_loopcd_2p6b_8gpu.yaml",
                                   "grpo_k2_refresh_init07_loopcd_2p6b_8gpu.yaml",
-                                  "grpo_k2_sharpened_2p6b_8gpu.yaml"])
+                                  "grpo_k2_sharpened_2p6b_8gpu.yaml",
+                                  # the pure-OPD group, one rollout per prompt (2026-12-16)
+                                  "opd_sampled_n1_loopcd_1p4b_8gpu.yaml",
+                                  "opd_k2_n1_loopcd_1p4b_8gpu.yaml",
+                                  "opd_topk32_rkl_n1_loopcd_1p4b_8gpu.yaml",
+                                  "opd_full_rkl_n1_loopcd_1p4b_8gpu.yaml",
+                                  "opd_sampled_n1_loopcd_2p6b_8gpu.yaml",
+                                  "opd_k2_n1_loopcd_2p6b_8gpu.yaml",
+                                  "opd_topk32_rkl_n1_loopcd_2p6b_8gpu.yaml",
+                                  "opd_full_rkl_n1_loopcd_2p6b_8gpu.yaml",
+                                  "opd_sampled_refresh_kl0025_n1_loopcd_1p4b_8gpu.yaml",
+                                  "opd_sampled_refresh_kl003_n1_loopcd_2p6b_8gpu.yaml",
+                                  "opd_k2_refresh_kl0025_n1_loopcd_1p4b_8gpu.yaml",
+                                  "opd_k2_refresh_kl003_n1_loopcd_2p6b_8gpu.yaml",
+                                  "opd_topk32_rkl_refresh_kl0025_n1_loopcd_1p4b_8gpu.yaml",
+                                  "opd_topk32_rkl_refresh_kl003_n1_loopcd_2p6b_8gpu.yaml",
+                                  "opd_full_rkl_refresh_kl0025_n1_loopcd_1p4b_8gpu.yaml",
+                                  "opd_full_rkl_refresh_kl003_n1_loopcd_2p6b_8gpu.yaml"])
 def test_mini_batch_is_one_accumulated_update(env, name):
     # verl's mini-batch must hold exactly the prompts of the accumulated steps: one update each
     cfg = rcfg.load_config(str(paths.config_file(name)))

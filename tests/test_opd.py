@@ -31,7 +31,7 @@ SAMPLED_SECTION = {"enabled": True, "omega": 0.5, "ref_loop": 1, "estimator": "s
 # (2026-12-02, refresh rule 2026-12-03) are present with their defaults in every resolved opd
 # section
 EXTRA_DEFAULTS = {"refresh_threshold": None, "refresh_ratio": None, "refresh_window": 5,
-                  "sharpen_only": False, "student_loop": None}
+                  "sharpen_only": False, "student_loop": None, "topk": None}
 COEF_DEFAULTS = {"rl_coef": 0.0, "kd_coef": 1.0, "teacher": "frozen", **EXTRA_DEFAULTS}
 
 

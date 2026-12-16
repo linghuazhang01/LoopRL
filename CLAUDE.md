@@ -52,6 +52,8 @@ launcher 会强制检查 `AGENTS.md` 的规则 1、2、4（训练文件 SHA256 �
 | 1.4B / 2.6B：合并论文 Ours，冻结锚（GRPO + k2，β = 0.05，w = 0.5；1.4B 即 run `tpw90n1q` 的设置） | — | — | `grpo_k2_loopcd_beta005_1p4b_8gpu.yaml` / `grpo_k2_loopcd_beta005_2p6b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B：只蒸馏（冻结锚的配置去掉 GRPO 项，`opd.rl_coef` 0；用户 2026-12-07：奖励项的消融） | — | — | `opd_k2_loopcd_beta005_1p4b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B：纯 OPD（上一行去掉 β：`opd.kd_coef` 1，loss 就是 k2 项；用户 2026-12-15） | — | — | `opd_k2_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
+| 1.4B / 2.6B：纯 OPD 的四种估计，每题 1 条（**不在对照组里**：512 / 256 题 × 1；用户 2026-12-16；见下） | — | — | `opd_sampled_n1_` / `opd_k2_n1_` / `opd_topk32_rkl_n1_` / `opd_full_rkl_n1_loopcd_{1p4b,2p6b}_8gpu.yaml`（方法段 `opd`） |
+| 1.4B / 2.6B：上一行的刷新锚版本（κ = 0.025 / 0.03，D 用各自的估计；**不在对照组里**；用户 2026-12-16） | — | — | `opd_{sampled,k2,topk32_rkl,full_rkl}_refresh_kl0025_n1_loopcd_1p4b_8gpu.yaml` / `..._refresh_kl003_n1_loopcd_2p6b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B / 2.6B：合并论文主方法，刷新锚，固定阈值（同上，`teacher: refresh`，最近 5 步平均 KL < 0.03） | — | — | `grpo_k2_refresh_kl003_loopcd_1p4b_8gpu.yaml` / `grpo_k2_refresh_kl003_loopcd_2p6b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B / 2.6B：合并论文主方法，刷新锚，相对阈值（同上，最近 5 步平均 KL < 0.7 × 前 5 步平均） | — | — | `grpo_k2_refresh_init07_loopcd_1p4b_8gpu.yaml` / `grpo_k2_refresh_init07_loopcd_2p6b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B：刷新锚，固定阈值 0.025（同上，最近 5 步平均 KL < 0.025；用户 2026-12-06：阈值调低、刷新自然变少，不设刷新上限） | — | — | `grpo_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
@@ -209,7 +211,12 @@ betas、weight decay、梯度裁剪、KL 系数、temperature、seed、vLLM 参�
       重建老师引擎（只换权重，config 仍是 `model.path` 的）。每阶段同一个 w，不设上限。状态逐步写入
       `<output>/opd_refresh/state.json`，续训时重放规则并加载最后一个锚（规则改了就拒绝续训，12-02 的分块规则的
       状态文件也不能续）。wandb 多出 `opd_refresh/*`；某阶段前 5 步已低于 κ 时日志报警（锚会每 5 步移动一次）。
-      只支持 `sampled` / `k2`；dry-run 的 `reference_policy` 以 `opd teacher (refreshed anchor)` 开头。
+      dry-run 的 `reference_policy` 以 `opd teacher (refreshed anchor` 开头。四种估计都支持（用户 2026-12-16：D 用
+      估计自己的散度）：`sampled` / `k2` 的 D 是 compute_log_prob 时采样 token 的 k1（`opd_refresh/kl_k1`，原样不变）；
+      `full` 的 D 是全词表散度（`opd_refresh/kl_full`），`topk` 的 D 是 top-k 重新归一化后的散度（`opd_refresh/kl_topk`），
+      都取 loss 自己的逐位置项 `opd_kd`，在 `update_actor` 的训练前向里按 token 求和再除以 token 数（每步一次更新，前向时
+      仍是采样这一步的参数，不多跑前向）。刷新时 `full` / `topk` 每卡从锚目录重新加载不分片的老师副本。状态文件记
+      `statistic`，换了估计就拒绝续训。κ 都按 k1 标定过：全词表反向 KL 与 k1 的期望相同，top-k 散度没有标定。
       每个锚目录约 5.7 GB（1.4B，float32）/ 10.6 GB（2.6B）。
     - `opd.sharpen_only: true`（冻结变尖老师，`grpo_k2_sharpened_*`）：老师 log_softmax((1 + w)·log P⁽⁴⁾_a)，
       去掉 loop-1 项，等于 base 第 4 轮在温度 2/3 下的分布。依赖模型前向的 `extrap_contrast`（2026-12-02 加入），
@@ -230,6 +237,24 @@ betas、weight decay、梯度裁剪、KL 系数、temperature、seed、vLLM 参�
       `teacher: refresh`、`refresh_threshold: 0.025`、`refresh_window: 5`（`tests/test_opd.py` 两边都检查）。和冻结的那一对合起来
       是 2 × 2（有无奖励 × 冻结 / 刷新）。刷新**规则**与主方法相同，刷新**步**不强制相同：没有 GRPO 项时 KL 下降速度可能不同，
       刷新次数和时间（`fiz1vsif` 是第 45、69、90 步后）要和结果一起报告。改 κ0.025 配置或只蒸馏配置时要同步改它。
+  - 纯 OPD 的四种估计，每题 1 条（用户 2026-12-16）：`opd.estimator` 加了 `topk`（`opd.topk` = k，只有 `topk` 能设且必须设）：
+    `full` 限制在每个位置老师概率最高的 k 个 token 上，学生和老师都在该集合上重新归一化再算 KL（`rltt_per_loop.topk_renormalized`；
+    `reverse` / `forward` 都支持；学生放在集合外的概率不受惩罚，wandb 另记 `opd/full_reverse_kl`、`opd/student_topk_mass`、
+    `opd/teacher_topk_mass`）。与 `full` 同一条前向路径和老师模型，依赖模型前向的 `opd_topk`，**`LOOPRL_MODEL_DIR` 要用
+    `prepare_model` 重建**；其他估计不传这个参数，loss 逐位不变（dry-run 的 `opd` 段多一个 `topk: null`）。四份配置
+    `opd_{sampled,k2,topk32_rkl,full_rkl}_n1_loopcd_{1p4b,2p6b}_8gpu.yaml`（每种规模四份）只差 `opd` 段（`estimator`、`topk`）和 wandb 命名，都是
+    纯蒸馏、冻结老师、`seq-mean-token-mean`（`tests/test_opd_estimators.py` 检查）。纯 OPD 不需要组内基线，所以**每题 1 条**：
+    `num_generations` 1、`num_prompts_per_batch` / `data.train_batch_size` / `ppo_mini_batch_size` 512（每步 rollout 条数与
+    1.4B 组相同）；`opd_k2_n1` = `opd_k2_loopcd_1p4b_8gpu.yaml` 只改这四个键和 wandb 命名，`opd_full_rkl_n1` 同理对应
+    `opd_full_rkl_loopcd_1p4b_8gpu.yaml`。批的组成是共享键，所以这组**不登记在 `MATCHED_GROUPS`**，曲线不能和 64 × 8 的
+    run 逐步比较；100 步共 51,200 题，约过 3.5 遍训练集。2.6B 的四份 = 对应的 1.4B 份换模型（48 层）、每步 256 题 × 1
+    （= 2.6B 组每步的 256 条；100 步 25,600 题，约 1.7 遍），与两组之间的差别相同；全词表和 top-k 两份每卡持有约 10.6 GB 的
+    float32 老师。每题 1 条时 verl 的 GRPO advantage 是原始分数，loss 不用。改 1.4B 组的共享参数或这两份对应配置时要同步改这八份。
+    每份另有刷新锚版本（用户 2026-12-16）：`opd_<估计>_refresh_kl0025_n1_loopcd_1p4b_8gpu.yaml`（κ 0.025）和
+    `opd_<估计>_refresh_kl003_n1_loopcd_2p6b_8gpu.yaml`（κ 0.03），= 对应的冻结份加 `teacher: refresh`、`refresh_threshold`、
+    `refresh_window: 5`、换 wandb 命名（`tests/test_opd_estimators.py` 检查）；改冻结份时要同步改。D 用各自的估计（见刷新锚一条）；
+    κ 沿用 64 × 8、β = 0.05 的 GRPO + k2 run 上按 k1 定的值，没有在纯 OPD、每题 1 条上标定，top-k 散度的量级也没有标定，
+    刷新发生在哪几步要和结果一起报告。
   - `opd.student_loop`（用户 2026-12-12，LoopOPD / D-LoopOPD 基线，arXiv 2610.10623 算法 1 / 2）：默认 null（学生是最后一轮，
     loss 逐位不变；dry-run 的 `opd` 段多一个 `student_loop: null`）。设成 ℓ（论文 ℓ = 2）时学生改为第 ℓ 轮：
     - loss 是 KL(P⁽ℓ⁾_θ ‖ 老师) 的全词表反向 KL，在**第 ℓ 轮自己采样的** rollout 上算，`seq-mean-token-mean`（论文式 9 / 13）。

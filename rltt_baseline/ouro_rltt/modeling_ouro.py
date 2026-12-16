@@ -44,6 +44,9 @@ last loop of the same forward instead (stop-gradient: detached hidden states, lm
 no_grad), so no teacher model is passed.
 ``opd_student_loop`` (LoopOPD / D-LoopOPD, 1-based) makes that intermediate loop the student of
 ``opd_kd`` instead of the last loop; the teacher is unchanged.
+``opd_topk`` (estimator ``topk``, 2026-12-16) restricts ``opd_kd`` to the teacher's k most likely
+tokens at each position, both distributions renormalised there, and adds the full-vocabulary
+reverse KL and the top-k masses to its monitoring values; None (default) is the full vocabulary.
 
 Model-config keys read here (written by ``prepare_model``):
     rltt_logprob_chunk_size (int | None), rltt_logprob_checkpoint (bool),
@@ -129,6 +132,7 @@ class OuroForCausalLM(_OfficialOuroForCausalLM):
         opd_online_teacher: bool = False,
         opd_ref_loop: int = 1,
         opd_student_loop: Optional[int] = None,
+        opd_topk: Optional[int] = None,
         **kwargs,
     ):
         if not (return_per_loop_log_probs or return_per_loop_logits or return_exit_pdf
@@ -269,6 +273,7 @@ class OuroForCausalLM(_OfficialOuroForCausalLM):
                 divergence=opd_divergence,
                 temperature=log_prob_temperature,
                 chunk_size=getattr(self.config, "rltt_logprob_chunk_size", None),
+                topk=opd_topk,
             )
 
         return RLTTCausalLMOutput(

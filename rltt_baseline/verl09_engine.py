@@ -115,7 +115,8 @@ class OuroFSDPEngine(FSDPEngineWithLMHead):
                 opd_full = opd_cfg
                 if (opd_cfg.frozen_teacher_model
                         and getattr(self, "looprl_opd_teacher_model", None) is None):
-                    raise ValueError("OPD estimator=full needs the frozen teacher model")
+                    raise ValueError(f"OPD estimator={opd_cfg.estimator} needs the frozen "
+                                     "teacher model")
         dtype = getattr(self, "_autocast_dtype", torch.bfloat16)
         precision = nullcontext() if dtype == torch.float32 else torch.autocast("cuda", dtype=dtype)
         with precision:

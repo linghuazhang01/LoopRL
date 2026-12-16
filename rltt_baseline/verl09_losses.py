@@ -46,6 +46,7 @@ def objective(config, settings, output, batch):
             output["extrap_margin"], weights, ell[..., -1].detach(), mask))
     elif method == "opd":
         from looprl_method import opd
+        from rltt_baseline.ouro_rltt.rltt_per_loop import OPD_TOPK_STATS
         cfg = opd.OPDSettings.from_mapping(settings.get("opd"))
         # the batch's GRPO advantages enter only with opd.rl_coef > 0 (default 0: pure OPD)
         teacher = batch.get("teacher_log_probs")
@@ -53,7 +54,8 @@ def objective(config, settings, output, batch):
             raise ValueError(f"OPD estimator={cfg.estimator} needs teacher_log_probs from the "
                              "frozen teacher engine")
         if cfg.full_vocab and "opd_kd" not in output:
-            raise ValueError("OPD estimator=full needs opd_kd from the student's forward")
+            raise ValueError(f"OPD estimator={cfg.estimator} needs opd_kd from the student's "
+                             "forward")
         # the student: the last loop, or opd.student_loop (LoopOPD / D-LoopOPD; its loss is the
         # full-vocabulary opd_kd, the sampled-token log-probs are not used)
         student = -1 if cfg.student_loop is None else cfg.student_loop - 1
@@ -61,10 +63,20 @@ def objective(config, settings, output, batch):
             cfg, ell[..., student], batch["old_log_probs"], mask, advantages=advantages,
             teacher_log_prob=teacher.float() if cfg.sampled_teacher else None,
             kd=output.get("opd_kd"), loss_agg_mode=mode, row_div=row_div, **clip)
+        if cfg.full_vocab and cfg.refresh_teacher:
+            # D_t of the refresh rule (looprl_method.refresh): token sums of the loss's own
+            # per-position divergence, aggregated as SUM by looprl_loss
+            from looprl_method.refresh import KD_SUM_METRIC, KD_TOKENS_METRIC
+            metrics[KD_SUM_METRIC] = float((output["opd_kd"].detach().float() * mask).sum())
+            metrics[KD_TOKENS_METRIC] = float(mask.float().sum())
         if cfg.full_vocab:
+            # topk: also the full-vocabulary reverse KL and the masses on the top-k set
+            topk_stats = {name: output[f"opd_{name}"] for name in OPD_TOPK_STATS
+                          if f"opd_{name}" in output}
             metrics.update(opd.opd_full_stats(output["opd_kd"].detach(), output["opd_kl_other"],
                                               output["opd_teacher_entropy"],
-                                              output["opd_top1_agree"], cfg, mask))
+                                              output["opd_top1_agree"], cfg, mask,
+                                              topk_stats=topk_stats))
         else:
             metrics.update(opd.opd_stats(teacher, batch["old_log_probs"], mask))
     elif method == "grpo":
@@ -121,6 +133,10 @@ def objective(config, settings, output, batch):
     return loss, metrics
 
 
+# summed, not averaged, over micro-batches (looprl_method.refresh.KD_SUM_METRIC / KD_TOKENS_METRIC)
+SUM_METRICS = ("opd_refresh/kd_token_sum", "opd_refresh/kd_token_count")
+
+
 def looprl_loss(config, settings, model_output, data, dp_group=None):
     from verl.utils import tensordict_utils as tu
     from verl.utils.metric import AggregationType, Metric
@@ -137,7 +153,10 @@ def looprl_loss(config, settings, model_output, data, dp_group=None):
     scale = batch["response_mask"].shape[0] * dp / global_bsz
     loss = loss * scale
     terms = loss_agg.pop_loss_terms(metrics)
+    # refresh D_t of full / topk: token sums over micro-batches (their ratio is the step's mean)
+    sums = {k: metrics.pop(k) for k in SUM_METRICS if k in metrics}
     result = Metric.from_dict(metrics, aggregation=AggregationType.MEAN)
+    result.update({k: Metric(value=v, aggregation=AggregationType.SUM) for k, v in sums.items()})
     result.update({f"loss/{k}": Metric(value=v * scale, aggregation=AggregationType.SUM)
                    for k, v in terms.items()})
     result["loss/total"] = Metric(value=loss.detach(), aggregation=AggregationType.SUM)

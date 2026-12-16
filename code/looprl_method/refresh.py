@@ -5,9 +5,20 @@ frozen-anchor run ``tpw90n1q`` and the online-anchor run in ``plan/method_story_
 The teacher is the LoopCD distribution of an anchor copy of the model (``looprl_method.opd``); the
 anchor starts as the frozen initial model and is moved to the current model in steps:
 
-- D_t: the token mean, over the response tokens of step t's rollouts, of
-  k1 = log P^(4)_old(y) - log pi_T(y), the unbiased on-policy estimate of KL(P^(4) || pi_T) (the
-  value of k2 overstates the KL by 14-24 % on the frozen-anchor run, so k2 is not used here).
+- D_t: the token mean, over the response tokens of step t's rollouts, of the divergence the
+  estimator itself measures (user 2026-12-16: ``full`` uses full, ``topk`` uses topk, the
+  sampled-token estimators use the sampled token):
+  - ``sampled`` / ``k2``: k1 = log P^(4)_old(y) - log pi_T(y), the unbiased on-policy estimate of
+    KL(P^(4) || pi_T) (the value of k2 overstates the KL by 14-24 % on the frozen-anchor run, so
+    k2 is not used here), from the ``compute_log_prob`` pass (``kl_k1_token_mean``);
+  - ``full``: the exact full-vocabulary divergence ``opd.divergence`` at every response position;
+  - ``topk``: the divergence of the two distributions renormalised on the teacher's top-k tokens.
+  For ``full`` / ``topk`` it is the loss's own per-position term ``opd_kd``, read from the training
+  forward of ``update_actor`` (one update per step: every micro-batch runs at the parameters that
+  sampled step t, as ``old_log_probs`` do), summed over the response tokens of every micro-batch
+  and rank and divided by their number (``KD_SUM_METRIC`` / ``KD_TOKENS_METRIC``), so no extra
+  forward is run. The statistic is recorded in the state file (``statistic``) and a resume with a
+  different one is refused.
 - The statistic compared with the threshold is the mean of D over the latest W =
   ``refresh_window`` steps, checked at every step once those W steps all lie in the current phase
   (phase 0 starts at step 1; a phase starts at the step after a refresh).
@@ -48,6 +59,45 @@ from looprl_method.anchor import ANCHOR_COMPLETE  # written last into an anchor 
 STATE_DIR = "opd_refresh"
 STATE_FILE = "state.json"
 ANCHOR_PREFIX = "anchor_after_step_"
+# D_t per estimator (``OPDSettings.refresh_statistic``); the metric is opd_refresh/<name without
+# _token_mean>: kl_k1 (sampled, k2), kl_full, kl_topk
+STATISTICS = ("kl_k1_token_mean", "kl_full_token_mean", "kl_topk_token_mean")
+# full / topk: per micro-batch sums of opd_kd and of the response tokens (verl09_losses, aggregated
+# as SUM); D_t = their ratio, which the driver reads from update_actor's metrics
+KD_SUM_METRIC = "opd_refresh/kd_token_sum"
+KD_TOKENS_METRIC = "opd_refresh/kd_token_count"
+
+
+def statistic_metric(statistic: str) -> str:
+    return "opd_refresh/" + statistic[:-len("_token_mean")]
+
+
+def _metric_value(value) -> float:
+    """A driver-side metric as one float: verl gives a list (per rank or per micro-batch), a
+    ``Metric`` or a number; lists are averaged."""
+    value = getattr(value, "value", value)
+    if isinstance(value, (list, tuple)):
+        if not value:
+            raise ValueError("empty metric list")
+        return sum(_metric_value(v) for v in value) / len(value)
+    if hasattr(value, "item"):
+        value = value.item()
+    return float(value)
+
+
+def kd_token_mean_from_metrics(metrics: Mapping) -> float:
+    """D_t of ``full`` / ``topk``: the summed ``opd_kd`` over the summed response tokens. Both
+    metrics are aggregated the same way (a mean or a sum over ranks / micro-batches), so their
+    ratio is the token mean over the whole step."""
+    missing = [k for k in (KD_SUM_METRIC, KD_TOKENS_METRIC) if k not in metrics]
+    if missing:
+        raise RuntimeError(f"opd.teacher=refresh: update_actor returned no {missing} (the "
+                           "full / topk loss writes them)")
+    total = _metric_value(metrics[KD_SUM_METRIC])
+    tokens = _metric_value(metrics[KD_TOKENS_METRIC])
+    if not tokens > 0:
+        raise ValueError("no response tokens to measure the KL on")
+    return total / tokens
 
 
 def kl_k1_token_mean(old_log_probs, teacher_log_probs, response_mask) -> float:
@@ -84,10 +134,12 @@ class RefreshRule:
         if self.ratio is not None and not 0 < self.ratio < 1:
             raise ValueError(f"refresh ratio must be in (0, 1), got {self.ratio!r}")
 
-    def describe(self) -> str:
+    def describe(self, statistic: str = "kl_k1_token_mean") -> str:
         kappa = (f"{self.threshold}" if self.threshold is not None
                  else f"{self.ratio} x the mean of steps 1-{self.window}")
-        return f"the latest {self.window}-step mean of KL k1 < {kappa}"
+        name = {"kl_k1_token_mean": "KL k1", "kl_full_token_mean": "full-vocabulary KL",
+                "kl_topk_token_mean": "top-k renormalised KL"}[statistic]
+        return f"the latest {self.window}-step mean of {name} < {kappa}"
 
 
 @dataclass
@@ -183,10 +235,16 @@ class RefreshDriver:
     mask)`` records that step's D and returns the step's ``opd_refresh/*`` metrics. ``wg`` needs
     ``refresh_opd_anchor(path)`` (write the actor's weights to ``path`` and rebuild the teacher
     from it) and ``load_opd_anchor(path)`` (rebuild the teacher from an existing directory).
+    ``statistic`` (``STATISTICS``) names D_t: ``kl_k1_token_mean`` is computed by ``after_step``
+    from the sampled-token log-probs; the others are passed to ``record`` by the caller.
     """
 
     def __init__(self, rule: RefreshRule, output_dir: str,
-                 log: Callable[[str], None] = print, clock: Callable[[], float] = time.time):
+                 log: Callable[[str], None] = print, clock: Callable[[], float] = time.time,
+                 statistic: str = "kl_k1_token_mean"):
+        if statistic not in STATISTICS:
+            raise ValueError(f"refresh statistic must be one of {STATISTICS}, got {statistic!r}")
+        self.statistic = statistic
         self.rule = rule
         self.dir = os.path.join(output_dir, STATE_DIR)
         self.state_path = os.path.join(self.dir, STATE_FILE)
@@ -200,7 +258,7 @@ class RefreshDriver:
     # ---------- state file ----------
 
     def _state(self) -> dict:
-        return {"rule": asdict(self.rule), "statistic": "kl_k1_token_mean",
+        return {"rule": asdict(self.rule), "statistic": self.statistic,
                 "values": {str(k): v for k, v in sorted(self.controller.values.items())},
                 "events": [asdict(e) for e in self.controller.events]}
 
@@ -236,6 +294,10 @@ class RefreshDriver:
             saved = state.get("rule") or {k: state[k] for k in ("ratio", "block") if k in state}
             raise RuntimeError(f"refresh settings changed on resume: saved {saved}; now "
                                f"{asdict(self.rule)}")
+        saved_statistic = state.get("statistic", "kl_k1_token_mean")
+        if saved_statistic != self.statistic:
+            raise RuntimeError(f"refresh statistic changed on resume: saved {saved_statistic}; "
+                               f"now {self.statistic} (opd.estimator changed)")
         values = {int(k): float(v) for k, v in state["values"].items()}
         self.controller = RefreshController.replay(self.rule, values, step - 1)
         saved = {int(e["after_step"]): e for e in state.get("events", [])}
@@ -288,7 +350,15 @@ class RefreshDriver:
 
     def after_step(self, step: int, old_log_probs, teacher_log_probs,
                    response_mask) -> Dict[str, float]:
-        value = kl_k1_token_mean(old_log_probs, teacher_log_probs, response_mask)
+        """D_t = k1 from the sampled-token log-probs (``sampled`` / ``k2``), then ``record``."""
+        if self.statistic != "kl_k1_token_mean":
+            raise RuntimeError(f"after_step computes KL k1; this run's statistic is "
+                               f"{self.statistic} (use record)")
+        return self.record(step, kl_k1_token_mean(old_log_probs, teacher_log_probs,
+                                                  response_mask))
+
+    def record(self, step: int, value: float) -> Dict[str, float]:
+        """Record D_t = ``value`` (this run's ``statistic``) and return the step's metrics."""
         phase_start = self.controller.phase_start
         event = self.controller.observe(step, value)
         if step == self.rule.window and self.controller.initial is not None:
@@ -305,7 +375,7 @@ class RefreshDriver:
                           f"anchor moves every {self.rule.window} steps while this lasts")
         self.save()
         metrics = self.controller.metrics()
-        metrics["opd_refresh/kl_k1"] = value
+        metrics[statistic_metric(self.statistic)] = value
         metrics["opd_refresh/refreshed"] = float(self._refreshed_at == step)
         metrics["opd_refresh/scheduled"] = float(event is not None)
         return metrics
@@ -317,8 +387,10 @@ class RefreshTrainerMixin:
     Needs ``self.config`` (the native verl config), ``self.global_steps`` (1 on a fresh run, N + 1
     after resuming from ``global_step_N``) and ``self.actor_rollout_wg``. ``_compute_old_log_prob``
     calls ``_opd_refresh_before_old_log_prob`` first and ``_opd_refresh_after_old_log_prob`` once
-    it has ``old_log_probs`` and ``teacher_log_probs``; the step's ``opd_refresh/*`` metrics ride
-    on ``_update_actor``'s output (the fit loop's metrics dict is local to ``fit``). Other methods
+    it has ``old_log_probs`` and ``teacher_log_probs`` (``sampled`` / ``k2``: D_t is k1 there);
+    ``full`` / ``topk`` record D_t in ``_update_actor`` from the training forward's
+    ``KD_SUM_METRIC`` / ``KD_TOKENS_METRIC``. The step's ``opd_refresh/*`` metrics ride on
+    ``_update_actor``'s output (the fit loop's metrics dict is local to ``fit``). Other methods
     and teachers pass through unchanged.
     """
 
@@ -336,7 +408,8 @@ class RefreshTrainerMixin:
                 settings = OPDSettings.from_mapping(values)
                 if settings.refresh_teacher:
                     self._looprl_refresh = RefreshDriver(
-                        settings.refresh_rule(), str(self.config.trainer.default_local_dir))
+                        settings.refresh_rule(), str(self.config.trainer.default_local_dir),
+                        statistic=settings.refresh_statistic)
         return self._looprl_refresh
 
     def _opd_refresh_before_old_log_prob(self) -> Optional[RefreshDriver]:
@@ -347,13 +420,20 @@ class RefreshTrainerMixin:
 
     def _opd_refresh_after_old_log_prob(self, refresh: Optional[RefreshDriver], result: Mapping,
                                         response_mask) -> None:
-        if refresh is None:
-            return
+        if refresh is None or refresh.statistic != "kl_k1_token_mean":
+            return  # full / topk: D_t comes from the training forward (_update_actor)
         self._looprl_refresh_metrics = refresh.after_step(
             self.global_steps, result["old_log_probs"], result["teacher_log_probs"], response_mask)
 
     def _update_actor(self, *args, **kwargs):
         output = super()._update_actor(*args, **kwargs)
+        refresh = self._opd_refresh()
+        if refresh is not None and refresh.statistic != "kl_k1_token_mean":
+            metrics = output.meta_info.setdefault("metrics", {})
+            value = kd_token_mean_from_metrics(metrics)
+            for key in (KD_SUM_METRIC, KD_TOKENS_METRIC):
+                metrics.pop(key, None)  # raw sums: only their ratio is meaningful
+            self._looprl_refresh_metrics = refresh.record(self.global_steps, value)
         extra = getattr(self, "_looprl_refresh_metrics", None)
         if extra:
             metrics = output.meta_info.setdefault("metrics", {})

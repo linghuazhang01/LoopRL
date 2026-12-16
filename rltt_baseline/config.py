@@ -76,10 +76,13 @@ A config file has these top-level keys:
     verl 0.6.1 launch is refused after the dry-run). Keys and defaults are the fields of
     ``opd.OPDSettings``: ``enabled`` (false), ``omega`` (0.5), ``ref_loop`` (1), ``estimator``
     (``sampled``: the sampled-token k1 estimate of the reverse KL as a PPO advantage; ``full``:
-    the exact full-vocabulary KL; ``k2``: KDRL's sampled-token (log pi_T - log P4)^2 / 2),
-    ``divergence`` (``reverse`` | ``forward``; forward needs ``full``), ``rl_coef`` (0: GRPO on
-    the outcome advantages is off, the reward is not in the objective) and ``kd_coef`` (1: the
-    weight beta of the divergence); the loss is ``rl_coef * GRPO + kd_coef * divergence``;
+    the exact full-vocabulary KL; ``k2``: KDRL's sampled-token (log pi_T - log P4)^2 / 2;
+    ``topk``: the KL of both distributions renormalised on the teacher's ``topk`` most likely
+    tokens, same forward path as ``full``), ``topk`` (null; required by and only for ``topk``),
+    ``divergence`` (``reverse`` | ``forward``; forward needs ``full`` / ``topk``), ``rl_coef``
+    (0: GRPO on the outcome advantages is off, the reward is not in the objective) and
+    ``kd_coef`` (1: the weight beta of the divergence); the loss is
+    ``rl_coef * GRPO + kd_coef * divergence``;
     ``teacher`` (``frozen``: the initial model; ``online``: ELPO, the current model's own LoopCD
     distribution with a stop-gradient, no teacher copy; ``refresh``: the anchor starts frozen
     and is moved to the current model when the mean KL of the latest ``refresh_window`` (5)
@@ -90,7 +93,7 @@ A config file has these top-level keys:
     When enabled the section is passed as ``actor_rollout_ref.actor.opd`` (and to the engine
     settings). The frozen teacher is a float32 copy of the initial model
     (``actor_rollout_ref.model.path``): a CPU-offloaded engine for ``sampled``, an unsharded copy
-    on every actor rank for ``full``. The rollout is the ordinary last loop.
+    on every actor rank for ``full`` / ``topk``. The rollout is the ordinary last loop.
 ``loss_agg``
     How each loss term is aggregated over tokens (``rltt_baseline.loss_agg``). ``mode``:
     ``token-mean`` (default: verl's own aggregation, a token mean inside each micro-batch),
@@ -833,6 +836,22 @@ def reference_policy_status(trainer: str, overrides: dict) -> str:
                     "teacher copy; the teacher is the current model's own LoopCD distribution "
                     "(loop opd.ref_loop and the last loop of the student's training forward, "
                     "stop-gradient)")
+        if (opd_cfg is not None and opd_cfg.enabled and opd_cfg.refresh_teacher
+                and opd_cfg.full_vocab):
+            form = ("full vocabulary" if opd_cfg.estimator == "full" else
+                    f"KL on the teacher's top-{opd_cfg.topk} tokens, renormalised")
+            return (f"opd teacher (refreshed anchor, {form}): no vendor reference worker; every "
+                    "actor rank holds an unsharded float32 copy of the initial model "
+                    "(actor_rollout_ref.model.path), runs its per-loop forward in each training "
+                    "micro-batch and reloads it from the actor's current weights when "
+                    f"{opd_cfg.refresh_rule().describe(opd_cfg.refresh_statistic)} "
+                    "(<output>/opd_refresh)")
+        if opd_cfg is not None and opd_cfg.enabled and opd_cfg.estimator == "topk":
+            return (f"opd teacher (full vocabulary, KL on the teacher's top-{opd_cfg.topk} tokens, "
+                    "renormalised): no vendor reference worker; every actor rank "
+                    "holds a frozen, unsharded float32 copy of the initial model "
+                    "(actor_rollout_ref.model.path) and runs its per-loop forward in each "
+                    "training micro-batch")
         if opd_cfg is not None and opd_cfg.enabled and opd_cfg.full_vocab:
             return ("opd teacher (full vocabulary): no vendor reference worker; every actor rank "
                     "holds a frozen, unsharded float32 copy of the initial model "
@@ -843,7 +862,8 @@ def reference_policy_status(trainer: str, overrides: dict) -> str:
                     "loads a CPU-offloaded float32 copy of the initial model (actor_rollout_ref."
                     "model.path) as the OPD teacher, runs its per-loop forward once per step and "
                     "rebuilds it from the actor's current weights when "
-                    f"{opd_cfg.refresh_rule().describe()} (<output>/opd_refresh)")
+                    f"{opd_cfg.refresh_rule().describe(opd_cfg.refresh_statistic)} "
+                    "(<output>/opd_refresh)")
         if opd_cfg is not None and opd_cfg.enabled:
             form = (" (sharpened last loop, no reference loop)" if opd_cfg.sharpen_only else "")
             return ("opd teacher: no vendor reference worker; the actor worker loads a frozen, "

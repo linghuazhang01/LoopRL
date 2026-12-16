@@ -424,8 +424,6 @@ def test_refresh_and_sharpened_settings():
 
 
 @pytest.mark.parametrize("values,error,match", [
-    ({"teacher": "refresh", "estimator": "full", "refresh_threshold": 0.03}, ValueError,
-     "sampled-token"),
     ({"teacher": "refresh", "omega": 0, "refresh_threshold": 0.03}, ValueError, "omega=0"),
     ({"teacher": "refresh"}, ValueError, "exactly one"),
     ({"teacher": "refresh", "refresh_threshold": 0.03, "refresh_ratio": 0.7}, ValueError,
@@ -492,3 +490,180 @@ def test_trainer_hooks_leave_other_runs_alone(tmp_path, method, values):
     trainer._opd_refresh_after_old_log_prob(None, {}, None)
     assert trainer._update_actor(None).meta_info["metrics"] == {"actor/pg_loss": [0.1]}
     assert wg.calls == [] and not (tmp_path / "opd_refresh").exists()
+
+
+# ---------- full / topk: D_t is the estimator's own divergence (user 2026-12-16) ----------
+
+@pytest.mark.parametrize("estimator,extra,statistic,name", [
+    ("sampled", {}, "kl_k1_token_mean", "KL k1"),
+    ("k2", {}, "kl_k1_token_mean", "KL k1"),
+    ("full", {}, "kl_full_token_mean", "full-vocabulary KL"),
+    ("topk", {"topk": 32}, "kl_topk_token_mean", "top-k renormalised KL"),
+])
+def test_refresh_statistic_follows_the_estimator(estimator, extra, statistic, name):
+    s = opd.OPDSettings.from_mapping({"enabled": True, "estimator": estimator, **extra,
+                                      "teacher": "refresh", "refresh_threshold": 0.025})
+    assert s.refresh_teacher and s.refresh_statistic == statistic
+    assert f"the latest 5-step mean of {name} < 0.025" in s.describe()
+    # full / topk keep every rank's teacher copy (reloaded on a refresh), no teacher engine
+    assert s.frozen_teacher_model == (estimator in ("full", "topk"))
+    assert s.sampled_teacher == (estimator in ("sampled", "k2"))
+    assert opd_refresh.statistic_metric(statistic) == "opd_refresh/" + {
+        "kl_k1_token_mean": "kl_k1", "kl_full_token_mean": "kl_full",
+        "kl_topk_token_mean": "kl_topk"}[statistic]
+
+
+def test_driver_records_a_given_statistic_and_refuses_a_changed_one(tmp_path):
+    wg, out = FakeWorkers(), str(tmp_path)
+    driver = _driver(out, statistic="kl_full_token_mean")
+    with pytest.raises(RuntimeError, match="use record"):
+        driver.before_step(1, wg)
+        driver.after_step(1, *_batch(0.1))
+    metrics = {}
+    for step, value in enumerate(_refresh_run(30), 1):
+        driver.before_step(step, wg)
+        metrics[step] = driver.record(step, value)
+    # the same rule and timing as k1: the window ending at step 27 fires, the refresh is at 28
+    assert wg.calls == [("refresh", str(tmp_path / "opd_refresh" / "anchor_after_step_27"))]
+    assert metrics[28]["opd_refresh/refreshed"] == 1.0
+    assert metrics[1]["opd_refresh/kl_full"] == pytest.approx(KL[1])
+    assert "opd_refresh/kl_k1" not in metrics[1]
+    state = json.loads((tmp_path / "opd_refresh" / "state.json").read_text())
+    assert state["statistic"] == "kl_full_token_mean"
+    with pytest.raises(RuntimeError, match="statistic changed"):
+        _driver(out).before_step(31, FakeWorkers())
+    with pytest.raises(ValueError, match="refresh statistic"):
+        _driver(out, statistic="kl_k2_token_mean")
+    # the same statistic resumes: the executed refresh's anchor is loaded
+    resumed = _driver(out, statistic="kl_full_token_mean")
+    wg2 = FakeWorkers()
+    resumed.before_step(31, wg2)
+    assert wg2.calls == [("load", str(tmp_path / "opd_refresh" / "anchor_after_step_27"))]
+
+
+def test_old_state_files_resume_as_k1(tmp_path):
+    out = str(tmp_path)
+    _run(_driver(out), FakeWorkers(), [0.1] * 6)
+    state_path = tmp_path / "opd_refresh" / "state.json"
+    state = json.loads(state_path.read_text())
+    del state["statistic"]  # older state files: always k1
+    state_path.write_text(json.dumps(state))
+    _driver(out).before_step(7, FakeWorkers())
+    with pytest.raises(RuntimeError, match="statistic changed"):
+        _driver(out, statistic="kl_topk_token_mean").before_step(7, FakeWorkers())
+
+
+@pytest.mark.parametrize("sums,counts", [
+    ([3.0, 1.0], [10.0, 6.0]),           # per-rank sums
+    ((2.0,), (8.0,)),                     # already reduced
+    (2.0, 8.0),                           # a number
+    (SimpleNamespace(value=[2.0, 2.0]), SimpleNamespace(value=[4.0, 12.0])),  # Metric-like
+    (torch.tensor(2.0), torch.tensor(8.0)),
+])
+def test_kd_token_mean_is_the_ratio_of_the_summed_metrics(sums, counts):
+    metrics = {opd_refresh.KD_SUM_METRIC: sums, opd_refresh.KD_TOKENS_METRIC: counts}
+    assert opd_refresh.kd_token_mean_from_metrics(metrics) == pytest.approx(0.25)
+
+
+def test_kd_token_mean_refusals():
+    with pytest.raises(RuntimeError, match="no .*kd_token_count"):
+        opd_refresh.kd_token_mean_from_metrics({opd_refresh.KD_SUM_METRIC: [1.0]})
+    with pytest.raises(ValueError, match="no response tokens"):
+        opd_refresh.kd_token_mean_from_metrics({opd_refresh.KD_SUM_METRIC: [1.0],
+                                                opd_refresh.KD_TOKENS_METRIC: [0.0]})
+
+
+class _FullBaseTrainer:
+    """update_actor of a full / topk run: the loss's token sums of opd_kd ride on its metrics."""
+
+    def __init__(self):
+        self.value = None
+
+    def _update_actor(self, batch):
+        # two ranks: D = (sum_1 + sum_2) / (count_1 + count_2)
+        tokens = [30.0, 10.0]
+        sums = [self.value * t for t in tokens]
+        return SimpleNamespace(meta_info={"metrics": {
+            "actor/pg_loss": [0.1], opd_refresh.KD_SUM_METRIC: sums,
+            opd_refresh.KD_TOKENS_METRIC: tokens}})
+
+
+class _FullTrainer(opd_refresh.RefreshTrainerMixin, _FullBaseTrainer):
+    def __init__(self, config, wg):
+        _FullBaseTrainer.__init__(self)
+        self.config, self.actor_rollout_wg, self.global_steps = config, wg, 1
+
+
+@pytest.mark.parametrize("estimator,extra,metric", [("full", {}, "opd_refresh/kl_full"),
+                                                    ("topk", {"topk": 32}, "opd_refresh/kl_topk")])
+def test_trainer_hooks_take_d_from_the_training_forward(tmp_path, estimator, extra, metric):
+    wg = FakeWorkers()
+    config = _trainer_config(tmp_path, estimator=estimator, rl_coef=0.0, kd_coef=1.0,
+                             teacher="refresh", refresh_threshold=0.03, **extra)
+    trainer = _FullTrainer(config, wg)
+    outputs = {}
+    for step, value in enumerate(_refresh_run(30), 1):
+        trainer.global_steps = step
+        refresh = trainer._opd_refresh_before_old_log_prob()
+        assert refresh.statistic == f"kl_{estimator}_token_mean"
+        # no teacher_log_probs in a full / topk run: the old-log-prob hook does nothing
+        trainer._opd_refresh_after_old_log_prob(refresh, {"old_log_probs": None}, None)
+        trainer.value = value
+        outputs[step] = trainer._update_actor(None).meta_info["metrics"]
+    assert wg.calls == [("refresh", str(tmp_path / "opd_refresh" / "anchor_after_step_27"))]
+    assert outputs[1][metric] == [pytest.approx(KL[1])]
+    assert outputs[28]["opd_refresh/refreshed"] == [1.0]
+    assert outputs[28]["actor/pg_loss"] == [0.1]
+    # the raw sums are consumed, not logged
+    assert opd_refresh.KD_SUM_METRIC not in outputs[1]
+    assert opd_refresh.KD_TOKENS_METRIC not in outputs[1]
+
+
+@pytest.mark.parametrize("teacher,extra", [("refresh", {"refresh_threshold": 0.03}),
+                                           ("frozen", {})])
+@pytest.mark.parametrize("estimator,topk", [("full", None), ("topk", 4)])
+def test_objective_emits_the_token_sums_only_for_a_refreshed_teacher(estimator, topk, teacher,
+                                                                     extra):
+    from rltt_baseline.verl09_losses import SUM_METRICS, objective
+
+    assert SUM_METRICS == (opd_refresh.KD_SUM_METRIC, opd_refresh.KD_TOKENS_METRIC)
+    B, S = 2, 5
+    mask = torch.ones(B, S)
+    mask[1, -2:] = 0
+    kd = torch.rand(B, S) + 0.1
+    ell = torch.rand(B, S, 4) * -2
+    output = dict(log_probs=ell[..., -1], entropy=torch.zeros(B, S), per_loop_log_probs=ell,
+                  per_loop_entropies=torch.zeros(B, S, 4), opd_kd=kd,
+                  opd_kl_other=torch.rand(B, S), opd_teacher_entropy=torch.ones(B, S),
+                  opd_top1_agree=torch.ones(B, S))
+    section = dict(enabled=True, estimator=estimator, teacher=teacher, **extra)
+    if topk is not None:
+        section["topk"] = topk
+    settings = dict(method="opd", opd=section, loss_agg=dict(mode="seq-mean-token-mean"))
+    batch = dict(old_log_probs=ell[..., -1] - 0.01, response_mask=mask,
+                 advantages=torch.ones(B, S))
+    _, metrics = objective(dict(clip_ratio=0.2), settings, output, batch)
+    if teacher == "refresh":
+        assert metrics[opd_refresh.KD_SUM_METRIC] == pytest.approx(float((kd * mask).sum()))
+        assert metrics[opd_refresh.KD_TOKENS_METRIC] == 8.0
+    else:
+        assert opd_refresh.KD_SUM_METRIC not in metrics
+        assert opd_refresh.KD_TOKENS_METRIC not in metrics
+
+
+@pytest.mark.parametrize("estimator,extra,status", [
+    ("full", {}, "opd teacher (refreshed anchor, full vocabulary): "),
+    ("topk", {"topk": 32},
+     "opd teacher (refreshed anchor, KL on the teacher's top-32 tokens, renormalised): "),
+    ("k2", {}, "opd teacher (refreshed anchor): "),
+])
+def test_reference_policy_of_a_refreshed_full_or_topk_teacher(estimator, extra, status):
+    from rltt_baseline import config as rcfg
+
+    section = {"enabled": True, "estimator": estimator, **extra, "teacher": "refresh",
+               "refresh_threshold": 0.025}
+    overrides = {"actor_rollout_ref": {"actor": {"opd": section}}}
+    got = rcfg.reference_policy_status("rltt", overrides)
+    assert got.startswith(status)
+    name = {"full": "full-vocabulary KL", "topk": "top-k renormalised KL", "k2": "KL k1"}[estimator]
+    assert f"the latest 5-step mean of {name} < 0.025" in got

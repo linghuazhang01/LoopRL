@@ -360,22 +360,61 @@ def opd_teacher_log_probs(teacher_ref_logits: torch.Tensor, teacher_last_logits:
     return F.log_softmax((log_last + float(omega) * (log_last - log_ref)) / temperature, dim=-1)
 
 
+def topk_renormalized(student_logits: torch.Tensor, log_q: torch.Tensor, k: int
+                      ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Both distributions restricted to the teacher's ``k`` most likely tokens and renormalised.
+
+    ``idx`` = top-k of ``log_q`` (no gradient); returns ``(log p~, log q~, idx)`` with
+    ``log p~ = log_softmax(student_logits[idx])`` (= the student's distribution renormalised on the
+    set; taken from the logits, not from the full log_softmax, so the logits outside the set get
+    an exactly zero gradient) and ``log q~ = log_q[idx] - logsumexp(log_q[idx])``.
+    ``student_logits`` may also be log-probabilities (log_softmax is shift-invariant).
+    """
+    with torch.no_grad():
+        idx = log_q.topk(int(k), dim=-1).indices
+        log_q_k = log_q.gather(-1, idx)
+        log_q_k = log_q_k - log_q_k.logsumexp(-1, keepdim=True)
+    log_p_k = F.log_softmax(student_logits.gather(-1, idx), dim=-1)
+    return log_p_k, log_q_k, idx
+
+
 def _chunk_opd(student_hidden, teacher_ref_hidden, teacher_last_hidden, student_lm_head,
-               teacher_lm_head, temperature, omega, divergence):
-    """Per-position full-vocabulary divergence of the student's last loop against the frozen
-    teacher, plus no-grad monitoring values. The teacher's logits are computed under no_grad (also
-    when a checkpoint recomputes the chunk in backward)."""
+               teacher_lm_head, temperature, omega, divergence, topk=None):
+    """Per-position divergence of the student's last loop against the frozen teacher, plus no-grad
+    monitoring values. The teacher's logits are computed under no_grad (also when a checkpoint
+    recomputes the chunk in backward). ``topk`` None: over the full vocabulary; an integer k: over
+    the teacher's top-k tokens, both distributions renormalised on that set
+    (``topk_renormalized``), with the full-vocabulary reverse KL and the two distributions' mass on
+    the set as extra monitoring values."""
     with torch.no_grad():
         log_q = opd_teacher_log_probs(teacher_lm_head(teacher_ref_hidden),
                                       teacher_lm_head(teacher_last_hidden), omega, temperature)
-    log_p = F.log_softmax(student_lm_head(student_hidden).float() / temperature, dim=-1)
-    kd = kd_divergence(log_p, log_q, divergence)
+    logits = student_lm_head(student_hidden).float() / temperature
+    log_p = F.log_softmax(logits, dim=-1)
+    other_divergence = "reverse" if divergence == "forward" else "forward"
+    if topk is None:
+        kd = kd_divergence(log_p, log_q, divergence)
+        with torch.no_grad():
+            lp = log_p.detach()
+            other = kd_divergence(lp, log_q, other_divergence)
+            q_entropy = -(log_q.exp() * log_q).sum(-1)
+            top1_agree = (lp.argmax(-1) == log_q.argmax(-1)).float()
+        return kd, other, q_entropy, top1_agree
+    log_p_k, log_q_k, idx = topk_renormalized(logits, log_q, topk)
+    kd = kd_divergence(log_p_k, log_q_k, divergence)
     with torch.no_grad():
         lp = log_p.detach()
-        other = kd_divergence(lp, log_q, "reverse" if divergence == "forward" else "forward")
+        other = kd_divergence(log_p_k.detach(), log_q_k, other_divergence)
         q_entropy = -(log_q.exp() * log_q).sum(-1)
         top1_agree = (lp.argmax(-1) == log_q.argmax(-1)).float()
-    return kd, other, q_entropy, top1_agree
+        full_reverse = kd_divergence(lp, log_q, "reverse")
+        student_mass = lp.gather(-1, idx).logsumexp(-1).exp()
+        teacher_mass = log_q.gather(-1, idx).logsumexp(-1).exp()
+    return kd, other, q_entropy, top1_agree, full_reverse, student_mass, teacher_mass
+
+
+# extra per-position values of the top-k estimator (``opd_full_kd`` with ``topk``)
+OPD_TOPK_STATS = ("full_reverse_kl", "student_topk_mass", "teacher_topk_mass")
 
 
 def opd_full_kd(
@@ -388,6 +427,7 @@ def opd_full_kd(
     divergence: str = "reverse",
     temperature: float = 1.0,
     chunk_size: Optional[int] = None,
+    topk: Optional[int] = None,
 ) -> Dict[str, torch.Tensor]:
     """Full-vocabulary distillation of the student's last loop towards the frozen OPD teacher.
 
@@ -402,13 +442,22 @@ def opd_full_kd(
         chunk_size: positions per chunk along S; ``None`` or <= 0 means one chunk. With grad each
             chunk is checkpointed (the vocabulary-sized tensors are recomputed in backward).
 
+        topk: None (default) for the full vocabulary; an integer k restricts both distributions
+            to the teacher's k most likely tokens at each position and renormalises them there
+            (``topk_renormalized``; estimator ``topk`` of ``looprl_method.opd``).
+
     Returns float32 (B, S) tensors: ``kd`` (the configured divergence, grad through the student),
     and without grad ``kl_other`` (the other direction), ``teacher_entropy`` and ``top1_agree``.
+    With ``topk``, ``kd`` and ``kl_other`` are the divergences of the renormalised top-k
+    distributions, and three more values follow (``OPD_TOPK_STATS``): the full-vocabulary reverse
+    KL, and the student's and the teacher's probability mass on the teacher's top-k set.
     """
     if temperature <= 0:
         raise ValueError(f"temperature must be positive, got {temperature}")
     if divergence not in KD_DIVERGENCES:
         raise ValueError(f"unknown divergence {divergence!r}; allowed {KD_DIVERGENCES}")
+    if topk is not None and (isinstance(topk, bool) or int(topk) != topk or topk < 2):
+        raise ValueError(f"topk must be None or an integer >= 2, got {topk!r}")
     if not (student_hidden.shape[:2] == teacher_ref_hidden.shape[:2]
             == teacher_last_hidden.shape[:2]):
         raise ValueError("student and teacher hidden states must cover the same positions")
@@ -416,11 +465,14 @@ def opd_full_kd(
     step = seq_len if not chunk_size or chunk_size <= 0 else min(int(chunk_size), seq_len)
     teacher_ref_hidden = teacher_ref_hidden.detach()
     teacher_last_hidden = teacher_last_hidden.detach()
-    parts = {name: [] for name in ("kd", "kl_other", "teacher_entropy", "top1_agree")}
+    names = ("kd", "kl_other", "teacher_entropy", "top1_agree")
+    if topk is not None:
+        names += OPD_TOPK_STATS
+    parts = {name: [] for name in names}
     for start in range(0, seq_len, step):
         args = (student_hidden[:, start:start + step], teacher_ref_hidden[:, start:start + step],
                 teacher_last_hidden[:, start:start + step], student_lm_head, teacher_lm_head,
-                temperature, float(omega), divergence)
+                temperature, float(omega), divergence, None if topk is None else int(topk))
         if torch.is_grad_enabled() and args[0].requires_grad:
             out = checkpoint(_chunk_opd, *args, use_reentrant=False)
         else:

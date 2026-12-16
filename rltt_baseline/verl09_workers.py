@@ -55,7 +55,8 @@ class LoopRLActorRolloutRefWorker(ActorRolloutRefWorker):
             self.actor.set_loss_fn(self.loss_fn)
             opd = self.looprl_settings.get("method") == "opd"
             opd_values = self.looprl_settings.get("opd", {})
-            opd_full = opd and opd_values.get("estimator") == "full"
+            # full / topk: the KL is computed in the student's forward against the teacher model
+            opd_full = opd and opd_values.get("estimator") in ("full", "topk")
             if opd and opd_values.get("teacher", "frozen") == "online":
                 # ELPO: the teacher is the current model's own LoopCD distribution (stop-gradient):
                 # full reads it in the training forward, sampled / k2 get teacher_log_probs from
@@ -93,6 +94,26 @@ class LoopRLActorRolloutRefWorker(ActorRolloutRefWorker):
         anchor.engine.looprl_opd_teacher = self.looprl_settings.get("method") == "opd"
         return anchor
 
+    def _replace_full_teacher(self, weights_dir):
+        """full / topk: replace this rank's unsharded teacher copy by the anchor directory's
+        weights (the old copy is freed first; every rank reads the directory itself)."""
+        import gc
+
+        import torch
+
+        engine = self.actor.engine
+        if getattr(engine, "looprl_opd_teacher_model", None) is None:
+            raise RuntimeError("only a full / topk OPD run holds a teacher model to move")
+        old, engine.looprl_opd_teacher_model = engine.looprl_opd_teacher_model, None
+        del old
+        gc.collect()
+        torch.cuda.empty_cache()
+        engine.looprl_opd_teacher_model = load_frozen_teacher(weights_dir, engine.module)
+
+    def _opd_full_teacher(self):
+        return (self.looprl_settings.get("method") == "opd"
+                and (self.looprl_settings.get("opd") or {}).get("estimator") in ("full", "topk"))
+
     def _replace_opd_teacher(self, weights_dir):
         import gc
 
@@ -111,13 +132,17 @@ class LoopRLActorRolloutRefWorker(ActorRolloutRefWorker):
         """opd.teacher=refresh: anchor <- the actor's current weights (all ranks together).
 
         Rank 0 writes the actor's full state dict to ``path`` as a model directory
-        (``looprl_method.anchor``), then every rank rebuilds the teacher engine from it.
+        (``looprl_method.anchor``), then every rank rebuilds the teacher engine from it
+        (``sampled`` / ``k2``), or reloads its unsharded teacher copy from it (``full`` / ``topk``).
         """
         from looprl_method.anchor import copy_engine_weights, save_engine_as_model_dir
 
         source = self.actor.config.model_config.local_path
         # the directory is what a resumed run loads (load_opd_anchor), so it is always written
         save_engine_as_model_dir(self.actor.engine, source, path)
+        if self._opd_full_teacher():
+            self._replace_full_teacher(path)
+            return path
         if self.initial_anchor is None or self.looprl_settings.get("method") != "opd":
             raise RuntimeError("only an OPD run with a teacher engine can move its anchor")
         # the teacher takes the actor's shards in place (the same float32 values it would load
@@ -130,8 +155,11 @@ class LoopRLActorRolloutRefWorker(ActorRolloutRefWorker):
 
     @register(dispatch_mode=Dispatch.ONE_TO_ALL)
     def load_opd_anchor(self, path):
-        """opd.teacher=refresh, resumed run: rebuild the teacher engine from a saved anchor."""
-        self._replace_opd_teacher(path)
+        """opd.teacher=refresh, resumed run: rebuild the teacher from a saved anchor."""
+        if self._opd_full_teacher():
+            self._replace_full_teacher(path)
+        else:
+            self._replace_opd_teacher(path)
         return path
 
     @register(dispatch_mode=make_nd_compute_dataproto_dispatch_fn(mesh_name="actor"))
