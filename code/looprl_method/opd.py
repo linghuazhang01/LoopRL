@@ -48,6 +48,25 @@ log pi_T = log_softmax((1 + w) log P^(4)_a / temperature), the anchor's last loo
 same factor, without the loop-r term. With the frozen anchor it isolates what the loop-1 term adds
 to the LoopCD teacher beyond lowering the temperature.
 
+``boost_cap: c`` (the bounded teacher, user 2026-12-18; default null = LoopCD) bounds how far
+the teacher raises a token above the anchor's last loop:
+
+    pi_T(y) <= c * P^(4)_a(y)   for every token (at temperature 1)
+
+At every position where LoopCD's teacher already satisfies this, the teacher is LoopCD,
+unchanged. Elsewhere the tokens LoopCD would raise more are set to exactly c * P^(4)_a and the
+others keep LoopCD's proportions (``rltt_per_loop.bounded_boost``). c = 1.5 with w = 0.5 is the
+largest factor the probability-space extrapolation (1 + w) P^(4) - w P^(r) can give a token.
+LoopCD's factor (P^(4) / P^(r))^w has no upper bound: a token the last loop gives 1e-3 and the
+reference loop 1e-6 is raised about 30-fold at w = 0.5, and ``teacher: refresh`` compounds that at
+every refresh (the distillation-only refresh run ``m0w5gp3f`` collapsed onto 1-2 token responses
+after its third and fourth refresh; the per-step token mean of pi_T / P^(4) - 1 on the sampled
+tokens stays below 3 in the frozen run ``tpw90n1q`` and reaches 1e4 - 1e5 in the refresh runs).
+With the bound a response of L tokens gains at most a factor c^L per phase. A first version
+capped the factor before normalisation (min(w (l_4 - l_r), log c)); it also weakens the
+sharpening wherever the top token has a large l_4 - l_r (the unnormalised factor has geometric
+mean 1.24 and 95th percentile 3.9 on the initial model), so the bound is on the normalised ratio.
+
 Student and rollouts. The student is the trained model's last loop P^(4) (the loop evaluated with
 w_eval = 0); vLLM samples the rollouts from it, as in GRPO / RLTT / PLC (on-policy).
 
@@ -157,6 +176,8 @@ class OPDSettings:
     student_loop: Optional[int] = None
     # estimator topk only (and required there): k, the teacher's most likely tokens per position
     topk: Optional[int] = None
+    # bounded teacher: pi_T(y) <= boost_cap * P^(4)_a(y) for every token; None = LoopCD (no bound)
+    boost_cap: Optional[float] = None
 
     @classmethod
     def from_mapping(cls, values: Optional[Mapping]) -> "OPDSettings":
@@ -172,9 +193,10 @@ class OPDSettings:
         for name in ("estimator", "divergence", "teacher"):
             if not isinstance(merged[name], str):
                 raise TypeError(f"opd.{name} must be a string, got {merged[name]!r}")
-        for name in ("omega", "rl_coef", "kd_coef", "refresh_threshold", "refresh_ratio"):
+        for name in ("omega", "rl_coef", "kd_coef", "refresh_threshold", "refresh_ratio",
+                     "boost_cap"):
             value = merged[name]
-            if value is None and name.startswith("refresh_"):
+            if value is None and (name.startswith("refresh_") or name == "boost_cap"):
                 continue
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 raise TypeError(f"opd.{name} must be a number, got {value!r}")
@@ -265,6 +287,17 @@ class OPDSettings:
             if self.full_vocab:
                 raise ValueError("opd.sharpen_only is implemented for the sampled-token "
                                  f"estimators {SAMPLED_TOKEN_ESTIMATORS}")
+        if self.boost_cap is not None:
+            if not 1.0 < self.boost_cap < float("inf"):
+                raise ValueError("opd.boost_cap must be a finite number > 1 (the largest multiple "
+                                 f"of the anchor's probability the teacher may give), got "
+                                 f"{self.boost_cap!r}")
+            if self.omega == 0:
+                raise ValueError("opd.boost_cap with opd.omega=0: the teacher has no contrast "
+                                 "term to bound")
+            if self.sharpen_only:
+                raise ValueError("opd.boost_cap bounds the reference-loop contrast, which "
+                                 "opd.sharpen_only drops")
 
     @property
     def full_vocab(self) -> bool:
@@ -332,6 +365,8 @@ class OPDSettings:
             kwargs["opd_student_loop"] = self.student_loop
         if self.topk is not None:  # likewise (model directories before 2026-12-16)
             kwargs["opd_topk"] = self.topk
+        if self.boost_cap is not None:  # likewise (model directories before 2026-12-18)
+            kwargs["opd_boost_cap"] = self.boost_cap
         return kwargs
 
     def teacher_model_kwargs(self) -> dict:
@@ -339,12 +374,15 @@ class OPDSettings:
         teacher's log-probs on the sampled tokens: LoopCD-Logits with a fixed strength, no clip.
         The teacher runs without gradient, so ``extrap_ref_grad`` is irrelevant (kept False).
         ``sharpen_only`` adds ``extrap_contrast=False`` (the sharpened last loop, no reference
-        loop); without it the kwargs are unchanged."""
+        loop) and ``boost_cap`` adds ``extrap_boost_cap``; without them the kwargs are
+        unchanged."""
         kwargs = {"return_extrap_log_probs": True, "extrap_omega": self.omega,
                   "extrap_ref_loop": self.ref_loop, "extrap_adaptive": False,
                   "extrap_delta_cap": None, "extrap_ref_grad": False}
         if self.sharpen_only:
             kwargs["extrap_contrast"] = False
+        if self.boost_cap is not None:
+            kwargs["extrap_boost_cap"] = self.boost_cap
         return kwargs
 
     def describe(self) -> str:
@@ -357,6 +395,8 @@ class OPDSettings:
             source = "teacher: frozen initial model"
         form = ("sharpened anchor last loop, no reference loop" if self.sharpen_only
                 else "LoopCD of the anchor")
+        if self.boost_cap is not None:
+            form += f", no token above {self.boost_cap:g}x the anchor's last loop"
         student = ("" if self.student_loop is None
                    else f" student_loop={self.student_loop} (rollouts and student: loop "
                         f"{self.student_loop})")

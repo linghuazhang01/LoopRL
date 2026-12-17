@@ -47,6 +47,10 @@ no_grad), so no teacher model is passed.
 ``opd_topk`` (estimator ``topk``, 2026-12-16) restricts ``opd_kd`` to the teacher's k most likely
 tokens at each position, both distributions renormalised there, and adds the full-vocabulary
 reverse KL and the top-k masses to its monitoring values; None (default) is the full vocabulary.
+``extrap_boost_cap`` / ``opd_boost_cap`` (the OPD bounded teacher, 2026-12-18; None = off) bound
+how far the contrast raises a token: at temperature 1 the extrapolated distribution gives no token
+more than that multiple of its last-loop probability (``rltt_per_loop.bounded_boost``); positions
+where LoopCD already satisfies the bound are unchanged.
 
 Model-config keys read here (written by ``prepare_model``):
     rltt_logprob_chunk_size (int | None), rltt_logprob_checkpoint (bool),
@@ -122,6 +126,7 @@ class OuroForCausalLM(_OfficialOuroForCausalLM):
         extrap_delta_cap: Optional[float] = None,
         extrap_ref_grad: bool = False,
         extrap_contrast: bool = True,
+        extrap_boost_cap: Optional[float] = None,
         return_loop_hidden_states: bool = False,
         return_opd_kd: bool = False,
         opd_teacher_hidden_states=None,
@@ -133,6 +138,7 @@ class OuroForCausalLM(_OfficialOuroForCausalLM):
         opd_ref_loop: int = 1,
         opd_student_loop: Optional[int] = None,
         opd_topk: Optional[int] = None,
+        opd_boost_cap: Optional[float] = None,
         **kwargs,
     ):
         if not (return_per_loop_log_probs or return_per_loop_logits or return_exit_pdf
@@ -223,6 +229,7 @@ class OuroForCausalLM(_OfficialOuroForCausalLM):
                 temperature=log_prob_temperature,
                 chunk_size=getattr(self.config, "rltt_logprob_chunk_size", None),
                 contrast=extrap_contrast,
+                boost_cap=extrap_boost_cap,
             )
 
         opd_kd = None
@@ -274,6 +281,7 @@ class OuroForCausalLM(_OfficialOuroForCausalLM):
                 temperature=log_prob_temperature,
                 chunk_size=getattr(self.config, "rltt_logprob_chunk_size", None),
                 topk=opd_topk,
+                boost_cap=opd_boost_cap,
             )
 
         return RLTTCausalLMOutput(

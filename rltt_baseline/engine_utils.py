@@ -19,6 +19,16 @@ def model_accepts(module, name):
     return False
 
 
+def require_model_keywords(module, kwargs, names):
+    """Raise when ``kwargs`` carries one of ``names`` that the model's ``forward`` does not take.
+    The forward ends in ``**kwargs``, so a model directory built by an older ``prepare_model``
+    would swallow the keyword and silently run without it."""
+    missing = [name for name in names if name in kwargs and not model_accepts(module, name)]
+    if missing:
+        raise ValueError(f"the model directory predates {missing}: its forward would ignore "
+                         "them; rebuild LOOPRL_MODEL_DIR with rltt_baseline.prepare_model")
+
+
 class BackgroundWrites:
     """At most one file write running in a background thread; ``wait`` joins it and re-raises
     its exception (a failed checkpoint export stops the run, as a synchronous one would)."""

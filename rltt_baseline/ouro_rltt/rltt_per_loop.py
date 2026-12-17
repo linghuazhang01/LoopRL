@@ -5,6 +5,7 @@ copied next to ``modeling_ouro.py`` into the RLTT model directory and imported w
 relative import by the Hugging Face dynamic module loader.
 """
 
+import math
 from contextlib import nullcontext
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -263,8 +264,51 @@ def per_loop_kd(
 
 # ---------- extrapolated policy (EP-GRPO, ``rltt_baseline.extrap``) ----------
 
+def _check_boost_cap(boost_cap: Optional[float]) -> None:
+    if boost_cap is not None and (isinstance(boost_cap, bool) or not float(boost_cap) > 1.0):
+        raise ValueError(f"boost_cap must be None or a number > 1, got {boost_cap!r}")
+
+
+def bounded_boost(term: torch.Tensor, log_p: torch.Tensor, boost_cap: Optional[float],
+                  max_iter: int = 64) -> torch.Tensor:
+    """The contrast term ``w (log P_s - log P_r)`` clipped from above so that the normalised
+    teacher never gives a token more than ``boost_cap`` times its source probability:
+
+        pi(y) = P_s(y) min(e^{term(y)}, c) / Z(c) <= boost_cap * P_s(y),
+        Z(c) = sum_v P_s(v) min(e^{term(v)}, c)
+
+    ``log_p`` is ``log P_s`` (normalised, ``(..., V)``). The level c is per position: where
+    LoopCD's own teacher softmax(log P_s + term) already satisfies the bound nothing is clipped and
+    ``term`` is returned unchanged there; elsewhere c solves c / Z(c) = boost_cap, so the tokens
+    above the level sit exactly at ``boost_cap * P_s`` and the others keep LoopCD's proportions.
+    ``None`` returns ``term`` (the paper's LoopCD).
+
+    Solved by an active-set iteration from c = boost_cap * Z(inf) downwards: with S = {term >= log
+    c}, A = sum_{v not in S} P_s e^{term} and B = P_s(S), the level is c = boost_cap * A /
+    (1 - boost_cap * B); S only grows and the iteration stops when it no longer does (a handful of
+    passes). The level carries no gradient."""
+    if boost_cap is None:
+        return term
+    cap = float(boost_cap)
+    log_cap = math.log(cap)
+    with torch.no_grad():
+        t, lp = term.detach().float(), log_p.detach().float()
+        score = lp + t
+        log_c = log_cap + score.logsumexp(-1, keepdim=True)   # nothing clipped: c = cap * Z(inf)
+        for _ in range(int(max_iter)):
+            active = t >= log_c
+            log_a = score.masked_fill(active, float("-inf")).logsumexp(-1, keepdim=True)
+            mass = lp.masked_fill(~active, float("-inf")).logsumexp(-1, keepdim=True).exp()
+            new = log_cap + log_a - torch.log1p(-(cap * mass).clamp(max=1.0 - 1e-6))
+            new = torch.minimum(new, log_c)   # the level never rises (rounding)
+            if torch.equal(new, log_c):
+                break
+            log_c = new
+    return torch.minimum(term, log_c.to(term.dtype))
+
+
 def _chunk_extrap(source_hidden, ref_hidden, labels, lm_head, temperature, omega, adaptive,
-                  delta_cap, contrast=True):
+                  delta_cap, contrast=True, boost_cap=None):
     """Log-prob of ``labels`` under the LoopCD policy, with its entropy, strength and margin.
 
     pi = softmax(((1 + w) log P_s - w log P_r) / temperature), the reference clipped by
@@ -277,6 +321,10 @@ def _chunk_extrap(source_hidden, ref_hidden, labels, lm_head, temperature, omega
     ``contrast=False`` drops the reference loop: pi = softmax((1 + w) log P_s / temperature), the
     source loop only sharpened by the same factor (the OPD "sharpened teacher" control, which has
     the LoopCD teacher's sharpening without its loop-r term).
+
+    ``boost_cap`` (None = off) bounds how far the contrast raises a token: the policy at
+    temperature 1 gives no token more than ``boost_cap`` times ``P_s`` (``bounded_boost``; the OPD
+    bounded teacher).
     """
     log_s = F.log_softmax(lm_head(source_hidden).float(), dim=-1)
     with torch.no_grad():
@@ -288,7 +336,8 @@ def _chunk_extrap(source_hidden, ref_hidden, labels, lm_head, temperature, omega
         delta = log_s - log_r
         if delta_cap is not None:
             delta = delta.clamp(-float(delta_cap), float(delta_cap))
-        logits = (log_s + strength.unsqueeze(-1) * delta) / temperature
+        term = bounded_boost(strength.unsqueeze(-1) * delta, log_s, boost_cap)
+        logits = (log_s + term) / temperature
     else:
         logits = (1.0 + strength.unsqueeze(-1)) * log_s / temperature
     log_pi = F.log_softmax(logits, dim=-1)
@@ -310,6 +359,7 @@ def extrap_token_stats(
     temperature: float = 1.0,
     chunk_size: Optional[int] = None,
     contrast: bool = True,
+    boost_cap: Optional[float] = None,
 ) -> Dict[str, torch.Tensor]:
     """The extrapolated (LoopCD) policy on the sampled tokens, per position.
 
@@ -328,6 +378,9 @@ def extrap_token_stats(
     loops = len(hidden_states_list)
     if not 1 <= int(ref_loop) < loops:
         raise ValueError(f"ref_loop must be in [1, {loops - 1}], got {ref_loop}")
+    _check_boost_cap(boost_cap)
+    if boost_cap is not None and not contrast:
+        raise ValueError("boost_cap bounds the reference-loop contrast; contrast=False has none")
     seq_len = labels.shape[1]
     step = seq_len if not chunk_size or chunk_size <= 0 else min(int(chunk_size), seq_len)
     labels = labels.long()
@@ -338,7 +391,7 @@ def extrap_token_stats(
     for start in range(0, seq_len, step):
         args = (source[:, start:start + step], ref[:, start:start + step],
                 labels[:, start:start + step], lm_head, temperature, float(omega),
-                bool(adaptive), delta_cap, bool(contrast))
+                bool(adaptive), delta_cap, bool(contrast), boost_cap)
         if torch.is_grad_enabled() and (args[0].requires_grad or args[1].requires_grad):
             out = checkpoint(_chunk_extrap, *args, use_reentrant=False)
         else:
@@ -351,13 +404,17 @@ def extrap_token_stats(
 # ---------- full-vocabulary OPD (``looprl_method.opd``, estimator ``full``) ----------
 
 def opd_teacher_log_probs(teacher_ref_logits: torch.Tensor, teacher_last_logits: torch.Tensor,
-                          omega: float, temperature: float = 1.0) -> torch.Tensor:
+                          omega: float, temperature: float = 1.0,
+                          boost_cap: Optional[float] = None) -> torch.Tensor:
     """The OPD teacher over the full vocabulary of the frozen model:
     log_softmax(((1 + w) log P^(T) - w log P^(r)) / tau), i.e. LoopCD-Logits
-    (``rltt_baseline.loop_cd``) followed by the temperature."""
+    (``rltt_baseline.loop_cd``) followed by the temperature. ``boost_cap`` (None = off) clips the
+    contrast term so that at temperature 1 no token gets more than ``boost_cap`` times its
+    last-loop probability (``bounded_boost``)."""
     log_last = F.log_softmax(teacher_last_logits.float(), dim=-1)
     log_ref = F.log_softmax(teacher_ref_logits.float(), dim=-1)
-    return F.log_softmax((log_last + float(omega) * (log_last - log_ref)) / temperature, dim=-1)
+    term = bounded_boost(float(omega) * (log_last - log_ref), log_last, boost_cap)
+    return F.log_softmax((log_last + term) / temperature, dim=-1)
 
 
 def topk_renormalized(student_logits: torch.Tensor, log_q: torch.Tensor, k: int
@@ -379,7 +436,7 @@ def topk_renormalized(student_logits: torch.Tensor, log_q: torch.Tensor, k: int
 
 
 def _chunk_opd(student_hidden, teacher_ref_hidden, teacher_last_hidden, student_lm_head,
-               teacher_lm_head, temperature, omega, divergence, topk=None):
+               teacher_lm_head, temperature, omega, divergence, topk=None, boost_cap=None):
     """Per-position divergence of the student's last loop against the frozen teacher, plus no-grad
     monitoring values. The teacher's logits are computed under no_grad (also when a checkpoint
     recomputes the chunk in backward). ``topk`` None: over the full vocabulary; an integer k: over
@@ -388,7 +445,8 @@ def _chunk_opd(student_hidden, teacher_ref_hidden, teacher_last_hidden, student_
     the set as extra monitoring values."""
     with torch.no_grad():
         log_q = opd_teacher_log_probs(teacher_lm_head(teacher_ref_hidden),
-                                      teacher_lm_head(teacher_last_hidden), omega, temperature)
+                                      teacher_lm_head(teacher_last_hidden), omega, temperature,
+                                      boost_cap)
     logits = student_lm_head(student_hidden).float() / temperature
     log_p = F.log_softmax(logits, dim=-1)
     other_divergence = "reverse" if divergence == "forward" else "forward"
@@ -428,6 +486,7 @@ def opd_full_kd(
     temperature: float = 1.0,
     chunk_size: Optional[int] = None,
     topk: Optional[int] = None,
+    boost_cap: Optional[float] = None,
 ) -> Dict[str, torch.Tensor]:
     """Full-vocabulary distillation of the student's last loop towards the frozen OPD teacher.
 
@@ -445,6 +504,8 @@ def opd_full_kd(
         topk: None (default) for the full vocabulary; an integer k restricts both distributions
             to the teacher's k most likely tokens at each position and renormalises them there
             (``topk_renormalized``; estimator ``topk`` of ``looprl_method.opd``).
+        boost_cap: None (default) for the LoopCD teacher; a number > 1 bounds the teacher at
+            that multiple of its anchor's last-loop probability (``opd_teacher_log_probs``).
 
     Returns float32 (B, S) tensors: ``kd`` (the configured divergence, grad through the student),
     and without grad ``kl_other`` (the other direction), ``teacher_entropy`` and ``top1_agree``.
@@ -458,6 +519,7 @@ def opd_full_kd(
         raise ValueError(f"unknown divergence {divergence!r}; allowed {KD_DIVERGENCES}")
     if topk is not None and (isinstance(topk, bool) or int(topk) != topk or topk < 2):
         raise ValueError(f"topk must be None or an integer >= 2, got {topk!r}")
+    _check_boost_cap(boost_cap)
     if not (student_hidden.shape[:2] == teacher_ref_hidden.shape[:2]
             == teacher_last_hidden.shape[:2]):
         raise ValueError("student and teacher hidden states must cover the same positions")
@@ -472,7 +534,8 @@ def opd_full_kd(
     for start in range(0, seq_len, step):
         args = (student_hidden[:, start:start + step], teacher_ref_hidden[:, start:start + step],
                 teacher_last_hidden[:, start:start + step], student_lm_head, teacher_lm_head,
-                temperature, float(omega), divergence, None if topk is None else int(topk))
+                temperature, float(omega), divergence, None if topk is None else int(topk),
+                boost_cap)
         if torch.is_grad_enabled() and args[0].requires_grad:
             out = checkpoint(_chunk_opd, *args, use_reentrant=False)
         else:

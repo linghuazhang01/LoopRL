@@ -16,6 +16,7 @@ from rltt_baseline.engine_utils import (
     BackgroundWrites,
     deferred_hf_export,
     model_accepts,
+    require_model_keywords,
 )
 
 
@@ -134,6 +135,8 @@ class OuroFSDPEngine(FSDPEngineWithLMHead):
                 del hiddens
             audit = getattr(self, "looprl_audit", None)
             handle = audit.hook(micro_batch, inputs) if audit is not None else None
+            # the bounded OPD teacher must not silently fall back to LoopCD on an older directory
+            require_model_keywords(self.module, kwargs, ("extrap_boost_cap", "opd_boost_cap"))
             try:
                 raw = self.module(**inputs, **kwargs)
             finally:

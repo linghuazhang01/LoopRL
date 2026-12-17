@@ -50,7 +50,10 @@ GRPO_K2_CONFIGS = ("grpo_k2_loopcd_1p4b_8gpu.yaml", "grpo_k2_online_loopcd_1p4b_
 # refreshed-anchor (kappa 0.025) one (user 2026-12-09): the same aggregation as their GRPO + k2
 # base configs
 OPD_K2_CONFIGS = ("opd_k2_loopcd_beta005_1p4b_8gpu.yaml", "opd_k2_loopcd_1p4b_8gpu.yaml",
-                  "opd_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml")
+                  "opd_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml",
+                  # the bounded teacher (opd.boost_cap 1.5, user 2026-12-18): refreshed and online
+                  "opd_k2_refresh_kl0025_cap15_loopcd_1p4b_8gpu.yaml",
+                  "opd_k2_online_cap15_loopcd_1p4b_8gpu.yaml")
 DRGRPO = LossAggSettings(mode="drgrpo", norm_len=16384)
 SEQ = LossAggSettings(mode="seq-mean-token-mean")
 

@@ -89,7 +89,9 @@ A config file has these top-level keys:
     steps falls below ``refresh_threshold`` (a fixed KL) or ``refresh_ratio`` x the mean of the
     first window (exactly one of the two), ``looprl_method.refresh``; sampled-token estimators
     only) and
-    ``sharpen_only`` (false; true drops the reference loop: log_softmax((1 + w) log P^(T)_a)).
+    ``sharpen_only`` (false; true drops the reference loop: log_softmax((1 + w) log P^(T)_a)),
+    ``boost_cap`` (null; a number c > 1 bounds the teacher at pi_T <= c * P^(T)_a for every
+    token, e.g. 1.5 with w = 0.5; positions where LoopCD already satisfies it are unchanged).
     When enabled the section is passed as ``actor_rollout_ref.actor.opd`` (and to the engine
     settings). The frozen teacher is a float32 copy of the initial model
     (``actor_rollout_ref.model.path``): a CPU-offloaded engine for ``sampled``, an unsharded copy
@@ -804,6 +806,19 @@ def drop_unused_reference(role_worker_mapping: dict, verl_config):
 
 
 def reference_policy_status(trainer: str, overrides: dict) -> str:
+    """``_reference_policy_status`` plus, for an OPD teacher with ``opd.boost_cap``, the bound
+    (the teacher is then not LoopCD; without the key the text is unchanged)."""
+    status = _reference_policy_status(trainer, overrides)
+    if trainer == "rltt":
+        values = ((overrides.get("actor_rollout_ref") or {}).get("actor") or {}).get("opd")
+        opd_cfg = OPDSettings.from_mapping(values) if values else None
+        if opd_cfg is not None and opd_cfg.enabled and opd_cfg.boost_cap is not None:
+            status += (f". Bounded teacher (opd.boost_cap): no token above {opd_cfg.boost_cap:g}x "
+                       "the anchor's last loop; not the LoopCD teacher")
+    return status
+
+
+def _reference_policy_status(trainer: str, overrides: dict) -> str:
     """What the run does with the reference model, from the vendor defaults and ``overrides``.
 
     Mirrors the launcher at trainer construction: the RLTT script never registers a reference
