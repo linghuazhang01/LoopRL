@@ -1272,6 +1272,46 @@ def test_refresh_w03_dry_run(env, capsys, monkeypatch):
         "grpo-k2-refresh-kl0.01-loopcd-w0.3-beta0.05-1p4b")
 
 
+OPD_REFRESH_W03 = "opd_k2_refresh_w03_kl001_loopcd_1p4b_8gpu.yaml"
+
+
+def test_opd_refresh_w03_config_is_the_w03_config_as_pure_opd(env):
+    # user 2026-12-18: pure OPD (no reward, no beta) on the refreshed anchor with w 0.3, KL 0.01
+    new, base = _naming_free(OPD_REFRESH_W03), _naming_free(REFRESH_W03)
+    assert new["opd"].pop("rl_coef") == 0.0 and base["opd"].pop("rl_coef") == 1.0
+    assert new["opd"].pop("kd_coef") == 1.0 and base["opd"].pop("kd_coef") == 0.05
+    assert new == base
+    cfg = rcfg.load_config(str(paths.config_file(OPD_REFRESH_W03)))
+    s = rcfg.opd_settings(cfg)
+    assert s.pure_distillation and s.refresh_teacher and s.boost_cap is None
+    assert (s.omega, s.refresh_threshold, s.refresh_window) == (0.3, 0.01, 5)
+    assert cfg.wandb.run_name == "opd-k2-refresh-kl0.01-loopcd-w0.3-1p4b"
+
+
+def test_opd_refresh_w03_config_is_pure_opd_with_the_refresh_rule(env):
+    new, base = _naming_free(OPD_REFRESH_W03), _naming_free("opd_k2_loopcd_1p4b_8gpu.yaml")
+    assert new["opd"].pop("omega") == 0.3 and base["opd"].pop("omega") == 0.5
+    for key, value in {"teacher": "refresh", "refresh_threshold": 0.01,
+                       "refresh_window": 5}.items():
+        assert new["opd"].pop(key) == value, key
+    assert new == base
+
+
+def test_opd_refresh_w03_dry_run(env, capsys, monkeypatch):
+    from rltt_baseline import launch
+
+    _clean_launch_env(monkeypatch)
+    assert launch.main(["--config", str(paths.config_file(OPD_REFRESH_W03)), "--dry-run"]) == 0
+    resolved = json.loads(capsys.readouterr().out)
+    ar = resolved["verl_overrides"]["actor_rollout_ref"]
+    assert ar["actor"]["opd"] == {**BETA005_SECTION, "teacher": "frozen", **EXTRA_DEFAULTS,
+                                  **FAMILY[REFRESH_KL0025], "omega": 0.3,
+                                  "refresh_threshold": 0.01, "rl_coef": 0.0, "kd_coef": 1.0}
+    assert ar["loss_agg"] == {"mode": "seq-mean-token-mean", "norm_len": None}
+    assert resolved["reference_policy"].startswith("opd teacher (refreshed anchor): ")
+    assert resolved["config"]["wandb"]["run_name"] == "opd-k2-refresh-kl0.01-loopcd-w0.3-1p4b"
+
+
 @pytest.mark.parametrize("stem", ["grpo_k2_loopcd_beta005", "grpo_k2_refresh_kl003_loopcd",
                                   "grpo_k2_refresh_init07_loopcd", "grpo_k2_sharpened"])
 def test_family_2p6b_configs_differ_only_in_model_and_batch(env, stem):

@@ -403,6 +403,7 @@ def test_grpo_1p4b_config_matches_2p6b_except_model(env):
                                   "opd_k2_loopcd_beta005_1p4b_8gpu.yaml",
                                   "opd_k2_loopcd_1p4b_8gpu.yaml",
                                   "opd_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml",
+                                  "opd_k2_refresh_w03_kl001_loopcd_1p4b_8gpu.yaml",
                                   "opd_k2_refresh_kl0025_cap15_loopcd_1p4b_8gpu.yaml",
                                   "opd_k2_online_cap15_loopcd_1p4b_8gpu.yaml",
                                   "grpo_k2_refresh_kl003_loopcd_1p4b_8gpu.yaml",
@@ -491,6 +492,8 @@ MATCHED_GROUPS = {
              "grpo_k2_refresh_kl0025": "grpo_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml",
              # ... with a smaller extrapolation (user 2026-12-18): w 0.3, KL 0.01
              "grpo_k2_refresh_w03_kl001": "grpo_k2_refresh_w03_kl001_loopcd_1p4b_8gpu.yaml",
+             # ... pure OPD (no reward, kd_coef 1) with the same w and KL (user 2026-12-18)
+             "opd_k2_refresh_w03_kl001": "opd_k2_refresh_w03_kl001_loopcd_1p4b_8gpu.yaml",
              # ... without the GRPO term (user 2026-12-09: the reward ablation of the refreshed
              # anchor; same refresh rule, the refresh steps can differ)
              "opd_k2_refresh_kl0025": "opd_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml",
