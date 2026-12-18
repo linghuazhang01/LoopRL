@@ -27,8 +27,13 @@ the same profile, and the experiment record must name it.
 - ``ppo_max_token_len`` / ``log_prob_max_token_len`` 18432 (= prompt 2048 + completion 16384, the
   smallest legal value): the forward is padded (remove-padding is off), so a 32768-token dynamic
   micro-batch is padded to about 50k-80k tokens.
-- ``vllm_gpu_memory_utilization`` 0.7: with vLLM asleep during training the actor no longer needs
-  the other half. At 0.5 the 2.6B KV cache holds about one full-length sequence per GPU.
+- ``vllm_gpu_memory_utilization`` 0.85 (user 2026-12-18: use as much of the 80 GB as possible; it
+  was 0.7): with vLLM asleep during training the actor no longer needs the other half. At 0.5 the
+  2.6B KV cache holds about one full-length sequence per GPU. 0.85 has not been run on an H800;
+  configs that keep an unsharded float32 teacher on every GPU (OPD ``full`` / ``topk``: about
+  5.6 GB at 1.4B, 10.6 GB at 2.6B) are the tightest. The config files keep 0.5: on the default
+  profile vLLM never sleeps (``free_cache_engine`` false), so a higher share there would take the
+  actor's memory.
 """
 
 import subprocess
@@ -44,7 +49,7 @@ PROFILES = {
         "verl_overrides.actor_rollout_ref.model.override_config.rltt_logprob_checkpoint=true",
         f"args.ppo_max_token_len={ROW_TOKEN_BUDGET}",
         f"args.log_prob_max_token_len={ROW_TOKEN_BUDGET}",
-        "args.vllm_gpu_memory_utilization=0.7",
+        "args.vllm_gpu_memory_utilization=0.85",  # user 2026-12-18 (was 0.7)
     ],
 }
 

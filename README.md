@@ -454,7 +454,7 @@ remove-padding 关闭时 32768 token 的动态 micro-batch 会 pad 到约 5–8 
 | `verl_overrides.actor_rollout_ref.rollout.free_cache_engine=true` | 生成后 vLLM 休眠，权重同步时唤醒 |
 | `verl_overrides.actor_rollout_ref.model.override_config.rltt_logprob_checkpoint=true` | 逐轮 log-prob 分块在反向时精确重算（等于 `prepare_model --checkpoint-chunks`，不换模型目录） |
 | `args.ppo_max_token_len=18432`、`args.log_prob_max_token_len=18432` | micro-batch token 上限降到一条最长序列（2048 + 16384） |
-| `args.vllm_gpu_memory_utilization=0.7` | vLLM 训练时不再占显存，rollout 可以多用；0.5 时 2.6B 每卡只放得下约一条满长序列 |
+| `args.vllm_gpu_memory_utilization=0.85` | vLLM 训练时不再占显存，rollout 可以多用；0.5 时 2.6B 每卡只放得下约一条满长序列。用户 2026-12-18 从 0.7 改成 0.85（H800 上尽量用满显存），没在 H800 上跑过；每卡放一份不分片 float32 老师的 OPD `full` / `topk` 配置（1.4B 约 5.6 GB、2.6B 约 10.6 GB）最紧。yaml 仍写 0.5：默认 profile 下 vLLM 训练时不休眠，调高会挤掉 actor 的显存 |
 
 - 这五项不改训练目标：GRPO、PLC、extrap、OPD 及合并论文配置族的 loss 都是逐回答
   归一化（`loss_agg`），与 micro-batch 切分无关。**例外是原作 RLTT loss**（`rltt_baseline*.yaml`）：

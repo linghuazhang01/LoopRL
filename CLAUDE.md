@@ -440,7 +440,8 @@ betas、weight decay、梯度裁剪、KL 系数、temperature、seed、vLLM 参�
 - 配置按 180 GB B200 调；80 GB 的 H800 上用 `python -m rltt_baseline.launch --hardware h800`
   （`run_train.sh` 里设 `LOOPRL_HARDWARE=h800`）。profile 在 `rltt_baseline/hardware.py`，五项覆盖排在命令行覆盖之前：
   `rollout.free_cache_engine=true`、`model.override_config.rltt_logprob_checkpoint=true`、
-  `ppo_max_token_len` / `log_prob_max_token_len` 18432、`vllm_gpu_memory_utilization` 0.7。
+  `ppo_max_token_len` / `log_prob_max_token_len` 18432、`vllm_gpu_memory_utilization` 0.85（用户 2026-12-18 从 0.7 改：
+  H800 上尽量用满显存；没在 H800 上跑过，每卡持有不分片老师的 OPD `full` / `topk` 配置最紧；yaml 仍是 0.5，默认 profile 不变）。
   它们不改训练目标：逐回答归一化的 loss（除原作 RLTT 外的所有方法）与切分无关；原作 RLTT
   （`rltt_baseline*.yaml`）的 micro-batch token-mean 会变，按 micro-batch 平均的诊断指标（`rltt/loop_*_entropy`、
   `opd/*`、`plc/*_per_loop`）也会变，dry-run 的 `hardware.notes` 按实际生效的 token 上限提示。

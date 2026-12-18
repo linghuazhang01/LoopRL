@@ -25,7 +25,7 @@ H800 = {
     "rltt_logprob_checkpoint": True,
     "ppo_max_token_len": 18432,
     "log_prob_max_token_len": 18432,
-    "vllm_gpu_memory_utilization": 0.7,
+    "vllm_gpu_memory_utilization": 0.85,  # user 2026-12-18 (was 0.7)
 }
 
 
@@ -82,6 +82,12 @@ def test_h800_profile_sets_the_memory_settings_and_nothing_else(env, config):
     # every row still fits one micro-batch: prompt + completion <= the token budget
     row = h800.args.max_prompt_length + h800.args.max_completion_length
     assert row <= h800.args.ppo_max_token_len and row <= h800.args.log_prob_max_token_len
+
+
+def test_config_files_keep_vllm_share_0_5(env):
+    # the files stay at 0.5: on the default profile vLLM does not sleep during training
+    for config in TRAINING_CONFIGS:
+        assert rcfg.load_config(str(config)).args.vllm_gpu_memory_utilization == 0.5, config.name
 
 
 def test_command_line_override_beats_the_profile(env):
@@ -148,7 +154,7 @@ def test_dry_run_reports_the_profile(env, capsys, monkeypatch, how):
     assert resolved["cli_overrides"] == []
     assert resolved["vendor_args"]["ppo_max_token_len"] == 18432
     assert resolved["vendor_args"]["log_prob_max_token_len"] == 18432
-    assert resolved["vendor_args"]["vllm_gpu_memory_utilization"] == 0.7
+    assert resolved["vendor_args"]["vllm_gpu_memory_utilization"] == 0.85
     ar = resolved["verl_overrides"]["actor_rollout_ref"]
     assert ar["rollout"]["free_cache_engine"] is True
     assert ar["model"]["override_config"] == {"early_exit_threshold": None,
