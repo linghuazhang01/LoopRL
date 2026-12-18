@@ -20,6 +20,7 @@ ENV = {
     "LOOPRL_OURO_DIR": "/models/Ouro-1.4B-Thinking",
     "LOOPRL_MODEL_DIR": "/models/Ouro-1.4B-Thinking-RLTT",
     "LOOPRL_TRAIN_FILE": "/data/deepmath_level6.parquet",
+    "LOOPRL_TRAIN_FILE_2P6B": "/data/train_8417.parquet",
     "LOOPRL_MATH500_JSONL": "/data/math500.jsonl",
     "LOOPRL_OUTPUT_DIR": "/out/opd",
     "LOOPRL_ENV_FILE": "/nonexistent/env.local",  # never read a real env.local in tests
@@ -1324,6 +1325,9 @@ def test_family_2p6b_configs_differ_only_in_model_and_batch(env, stem):
         assert cfg["verl_overrides"]["data"].pop("train_batch_size") == prompts
         actor = cfg["verl_overrides"]["actor_rollout_ref"]["actor"]
         assert actor.pop("ppo_mini_batch_size") == prompts
+    # 1.4B: the 14,684-row set; 2.6B: its 8,417-row passes 1/4 + 2/4 subset (user 2026-12-18)
+    assert small["args"].pop("train_file") == ENV["LOOPRL_TRAIN_FILE"]
+    assert large["args"].pop("train_file") == ENV["LOOPRL_TRAIN_FILE_2P6B"]
     assert small == large
 
 

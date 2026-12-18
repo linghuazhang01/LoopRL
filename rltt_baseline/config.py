@@ -352,10 +352,17 @@ def wandb_key_problem(cfg: DictConfig, environ: Mapping[str, str], env_file) -> 
 
 # ---------- project rules enforced at launch (AGENTS.md rules 1, 2 and 4) ----------
 
-# Rule 1: the 14,684-row merged filtered training set, icemoon28/LoopRL-DeepMath-14684 at revision
-# 6e0be984159c007d0abd3d717a55617774390907, data/train.parquet.
+# Rule 1: the training set, chosen by model size (model.num_hidden_layers).
+# 1.4B (24 layers): the 14,684-row merged filtered training set, icemoon28/LoopRL-DeepMath-14684 at
+# revision 6e0be984159c007d0abd3d717a55617774390907, data/train.parquet (LOOPRL_TRAIN_FILE).
 REQUIRED_TRAIN_SHA256 = "353b572a7c3a492b1e50d87e4d5195a461950018331c12258ff704d60c480b41"
 REQUIRED_TRAIN_ROWS = 14684
+# 2.6B (48 layers; user 2026-12-18): the 8,417 rows of that set whose base-model pass count is 1/4
+# or 2/4 (harder), data/deepmath14684_passes1to2_8417/train.parquet in this repository
+# (LOOPRL_TRAIN_FILE_2P6B).
+REQUIRED_TRAIN_SHA256_2P6B = "ba783e1d003a666941d25636cec4d71ba7bda73ad9afde8d8d4ed4692e417b51"
+REQUIRED_TRAIN_ROWS_2P6B = 8417
+LAYERS_2P6B = 48
 # Rule 2: training seed (driver and verl dataloader).
 REQUIRED_SEED = 42
 # Rule 4: wandb logging.
@@ -383,15 +390,27 @@ def train_file_check(path) -> Dict[str, object]:
     return result
 
 
+def required_train_file(cfg: DictConfig) -> Dict[str, object]:
+    """The training set rule 1 requires for this config's model size (AGENTS.md rule 1)."""
+    layers = (cfg.get("model") or {}).get("num_hidden_layers")
+    if layers == LAYERS_2P6B:
+        return {"size": "2.6B", "rows": REQUIRED_TRAIN_ROWS_2P6B,
+                "sha256": REQUIRED_TRAIN_SHA256_2P6B, "env": "LOOPRL_TRAIN_FILE_2P6B",
+                "set": "the 8,417-row passes 1/4 and 2/4 subset of the 14,684-row set"}
+    return {"size": "1.4B", "rows": REQUIRED_TRAIN_ROWS, "sha256": REQUIRED_TRAIN_SHA256,
+            "env": "LOOPRL_TRAIN_FILE", "set": "the 14,684-row set"}
+
+
 def policy_violations(cfg: DictConfig, args: argparse.Namespace, overrides: dict,
                       train_check: Dict[str, object]) -> List[str]:
     """Breaches of the project rules (AGENTS.md 1, 2, 4); the launcher refuses to train on any."""
-    expected_sha256, expected_rows = REQUIRED_TRAIN_SHA256, REQUIRED_TRAIN_ROWS
+    required = required_train_file(cfg)
+    expected_sha256, expected_rows = required["sha256"], required["rows"]
     problems = []
-    # rule 1: training data
+    # rule 1: training data (by model size)
     if not train_check["exists"]:
         problems.append(f"rule 1 (data): training file {train_check['path']} does not exist; "
-                        "LOOPRL_TRAIN_FILE must point to the 14,684-row set (README)")
+                        f"{required['env']} must point to {required['set']} (README)")
     else:
         if train_check["sha256"] != expected_sha256:
             problems.append(f"rule 1 (data): {train_check['path']} has SHA256 "

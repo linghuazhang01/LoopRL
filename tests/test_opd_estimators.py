@@ -292,6 +292,9 @@ def test_2p6b_configs_differ_only_in_model_and_batch(env, estimator):
     assert large.pop("model") == {"num_hidden_layers": 48}
     for path in PROMPT_PATHS:
         assert _pop(small, path) == 512 and _pop(large, path) == 256, path
+    # 1.4B: the 14,684-row set; 2.6B: its 8,417-row passes 1/4 + 2/4 subset (user 2026-12-18)
+    assert small["args"].pop("train_file") == ENV["LOOPRL_TRAIN_FILE"]
+    assert large["args"].pop("train_file") == ENV["LOOPRL_TRAIN_FILE_2P6B"]
     assert small == large
 
 
@@ -325,7 +328,8 @@ def test_group_dry_runs(env, capsys, monkeypatch, size, estimator, status):
     assert "engine_kwargs" not in ar["rollout"]  # ordinary last-loop rollout
     vendor = resolved["vendor_args"]
     assert vendor["num_generations"] == 1 and vendor["num_prompts_per_batch"] == prompts
-    assert vendor["train_file"] == ENV["LOOPRL_TRAIN_FILE"] and vendor["seed"] == 42
+    train_env = "LOOPRL_TRAIN_FILE_2P6B" if size == "2.6B" else "LOOPRL_TRAIN_FILE"
+    assert vendor["train_file"] == ENV[train_env] and vendor["seed"] == 42
     assert resolved["config"]["model"] == {"num_hidden_layers": LAYERS[size]}
     assert resolved["reference_policy"].startswith(status)
     assert resolved["config"]["wandb"]["mode"] == "online"

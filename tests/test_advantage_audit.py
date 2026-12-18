@@ -12,7 +12,9 @@ from rltt_baseline import config as rcfg
 from rltt_baseline import paths
 
 ENV = {"LOOPRL_OURO_DIR": "/models/ouro", "LOOPRL_MODEL_DIR": "/models/rltt",
-       "LOOPRL_TRAIN_FILE": "/data/train.parquet", "LOOPRL_MATH500_JSONL": "/data/math500.jsonl",
+       "LOOPRL_TRAIN_FILE": "/data/train.parquet",
+       "LOOPRL_TRAIN_FILE_2P6B": "/data/train_8417.parquet",
+       "LOOPRL_MATH500_JSONL": "/data/math500.jsonl",
        "LOOPRL_OUTPUT_DIR": "/out"}
 
 

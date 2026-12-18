@@ -24,6 +24,7 @@ ENV = {
     "LOOPRL_OURO_DIR": "/models/Ouro-1.4B-Thinking",
     "LOOPRL_MODEL_DIR": "/models/Ouro-1.4B-Thinking-RLTT",
     "LOOPRL_TRAIN_FILE": "/data/train.parquet",
+    "LOOPRL_TRAIN_FILE_2P6B": "/data/train_8417.parquet",
     "LOOPRL_MATH500_JSONL": "/data/math500.jsonl",
     "LOOPRL_OUTPUT_DIR": "/out/run",
     "LOOPRL_ENV_FILE": "/nonexistent/env.local",  # never read a real env.local in tests

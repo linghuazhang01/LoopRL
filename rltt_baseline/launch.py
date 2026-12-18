@@ -97,6 +97,7 @@ from rltt_baseline.config import (
     plc_settings,
     policy_violations,
     reference_policy_status,
+    required_train_file,
     train_file_check,
     verl_overrides,
     wandb_env,
@@ -345,6 +346,8 @@ def main(argv=None) -> int:
                      "loaded_keys": env_file_keys},
         "wandb_api_key": wandb_key_status(cfg, os.environ),
         "train_file_check": train_check,
+        # the set rule 1 requires for this model size (1.4B: 14,684 rows; 2.6B: 8,417 rows)
+        "train_file_required": required_train_file(cfg),
         "policy_violations": violations,  # non-empty: a real launch stops (AGENTS.md 1, 2, 4)
     }
     if opts.dry_run:

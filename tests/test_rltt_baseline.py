@@ -18,6 +18,7 @@ ENV = {
     "LOOPRL_OURO_DIR": "/models/Ouro-2.6B-Thinking",
     "LOOPRL_MODEL_DIR": "/models/Ouro-2.6B-Thinking-RLTT",
     "LOOPRL_TRAIN_FILE": "/data/deepmath_level6.parquet",
+    "LOOPRL_TRAIN_FILE_2P6B": "/data/train_8417.parquet",
     "LOOPRL_MATH500_JSONL": "/data/math500.jsonl",
     "LOOPRL_OUTPUT_DIR": "/out/rltt",
     "LOOPRL_ENV_FILE": "/nonexistent/env.local",  # never read a real env.local in tests
@@ -212,13 +213,20 @@ def pop_prompts_per_step(cfg, expected):
     assert actor.pop("ppo_mini_batch_size") == expected
 
 
+def pop_train_files(small, large):
+    """Remove the training files of a 1.4B and a 2.6B config dict, checking them: 1.4B trains on
+    the 14,684-row set, 2.6B on its 8,417-row passes 1/4 + 2/4 subset (AGENTS.md rule 1)."""
+    assert small["args"].pop("train_file") == ENV["LOOPRL_TRAIN_FILE"]
+    assert large["args"].pop("train_file") == ENV["LOOPRL_TRAIN_FILE_2P6B"]
+
+
 def test_default_config_resolves_to_paper_settings(env):
     cfg = rcfg.load_config(str(CONFIG))
     args = rcfg.build_args(cfg, _defaults())
     assert args.model_path == ENV["LOOPRL_OURO_DIR"]
     assert args.use_rltt_model and args.loop_weighting == "exit_pdf"
     assert args.max_completion_length == 16384 and args.max_steps == 100  # lengths: SAPD
-    assert args.max_prompt_length == 2048 and args.train_file == ENV["LOOPRL_TRAIN_FILE"]
+    assert args.max_prompt_length == 2048 and args.train_file == ENV["LOOPRL_TRAIN_FILE_2P6B"]
     assert args.ppo_max_token_len >= args.max_prompt_length + args.max_completion_length
     assert args.num_prompts_per_batch == 32  # 2.6B: 32 x 8 = 256 rollouts per step
     assert args.temperature == 1.0 and isinstance(args.learning_rate, float)
@@ -347,8 +355,8 @@ def test_grpo_dry_run_resolves_with_vendor_grpo_defaults(env, capsys, monkeypatc
     # batch shared with the RLTT config (2.6B: 32 prompts, as paper Table 6)
     assert vendor["num_prompts_per_batch"] == 32 and vendor["num_generations"] == 8
     assert vendor["gradient_accumulation_steps"] == 1  # one update per step (paper: 2)
-    # SAPD data and lengths
-    assert vendor["train_file"] == ENV["LOOPRL_TRAIN_FILE"]
+    # data (2.6B: the 8,417-row subset, user 2026-12-18) and SAPD lengths
+    assert vendor["train_file"] == ENV["LOOPRL_TRAIN_FILE_2P6B"]
     assert vendor["max_prompt_length"] == 2048 and vendor["max_completion_length"] == 16384
     for key in ("ppo_max_token_len", "log_prob_max_token_len"):
         assert vendor[key] >= 2048 + 16384
@@ -375,7 +383,8 @@ def test_grpo_1p4b_config_matches_2p6b_except_model(env):
     large["wandb"].pop("tags")
     pop_prompts_per_step(small, 64)
     pop_prompts_per_step(large, 32)
-    assert small == large  # the model and the prompts per step are the only differences
+    pop_train_files(small, large)
+    assert small == large  # the model, the prompts per step and the training set differ
     assert small["args"]["n_gpus"] == 8 and small["trainer"] == "grpo"
     assert small["args"]["max_prompt_length"] == 2048
     assert small["args"]["max_completion_length"] == 16384
@@ -619,6 +628,7 @@ def test_each_method_differs_between_sizes_only_in_model_and_batch(env, method):
         large["wandb"].pop(key, None)
     pop_prompts_per_step(small, PROMPTS_PER_STEP["1.4B"])
     pop_prompts_per_step(large, PROMPTS_PER_STEP["2.6B"])
+    pop_train_files(small, large)
     assert small == large, method
 
 
@@ -782,6 +792,8 @@ def _require_file(monkeypatch, path):
     check = rcfg.train_file_check(path)
     monkeypatch.setattr(rcfg, "REQUIRED_TRAIN_SHA256", check["sha256"])
     monkeypatch.setattr(rcfg, "REQUIRED_TRAIN_ROWS", check["rows"])
+    monkeypatch.setattr(rcfg, "REQUIRED_TRAIN_SHA256_2P6B", check["sha256"])
+    monkeypatch.setattr(rcfg, "REQUIRED_TRAIN_ROWS_2P6B", check["rows"])
     return check
 
 
@@ -795,6 +807,41 @@ def test_project_rules_pin_the_14684_row_training_set():
     assert rcfg.REQUIRED_TRAIN_SHA256 == (
         "353b572a7c3a492b1e50d87e4d5195a461950018331c12258ff704d60c480b41")
     assert rcfg.REQUIRED_WANDB == {"enabled": True, "mode": "online", "project": "looprl-ouro"}
+
+
+def test_project_rules_pin_the_8417_row_set_for_2p6b(env):
+    # user 2026-12-18: 2.6B trains on the passes 1/4 + 2/4 rows of the 14,684-row set
+    assert rcfg.REQUIRED_TRAIN_ROWS_2P6B == 8417 and rcfg.LAYERS_2P6B == 48
+    assert rcfg.REQUIRED_TRAIN_SHA256_2P6B == (
+        "ba783e1d003a666941d25636cec4d71ba7bda73ad9afde8d8d4ed4692e417b51")
+    small = rcfg.required_train_file(rcfg.load_config(str(GRPO_1P4B_CONFIG)))
+    large = rcfg.required_train_file(rcfg.load_config(str(GRPO_CONFIG)))
+    assert (small["size"], small["rows"], small["env"]) == ("1.4B", 14684, "LOOPRL_TRAIN_FILE")
+    assert (large["size"], large["rows"], large["env"]) == ("2.6B", 8417, "LOOPRL_TRAIN_FILE_2P6B")
+
+
+def test_repository_copy_of_the_2p6b_set_matches_the_rule():
+    path = paths.SRC_DIR / "data" / "deepmath14684_passes1to2_8417" / "train.parquet"
+    check = rcfg.train_file_check(path)
+    assert check["exists"], path
+    assert check["sha256"] == rcfg.REQUIRED_TRAIN_SHA256_2P6B
+    if check["rows"] is not None:  # pyarrow installed
+        assert check["rows"] == rcfg.REQUIRED_TRAIN_ROWS_2P6B
+
+
+@pytest.mark.parametrize("config", ["small", "large"])
+def test_each_size_refuses_the_other_sizes_training_set(env, tmp_path, monkeypatch, config):
+    small_file = rcfg.train_file_check(_parquet(tmp_path / "small.parquet", 4))
+    large_file = rcfg.train_file_check(_parquet(tmp_path / "large.parquet", 3))
+    monkeypatch.setattr(rcfg, "REQUIRED_TRAIN_SHA256", small_file["sha256"])
+    monkeypatch.setattr(rcfg, "REQUIRED_TRAIN_ROWS", small_file["rows"])
+    monkeypatch.setattr(rcfg, "REQUIRED_TRAIN_SHA256_2P6B", large_file["sha256"])
+    monkeypatch.setattr(rcfg, "REQUIRED_TRAIN_ROWS_2P6B", large_file["rows"])
+    cfg = rcfg.load_config(str(GRPO_1P4B_CONFIG if config == "small" else GRPO_CONFIG))
+    own, other = (small_file, large_file) if config == "small" else (large_file, small_file)
+    assert _violations(cfg, own) == []
+    problems = _violations(cfg, other)
+    assert len(problems) == 2 and all(p.startswith("rule 1 (data)") for p in problems)
 
 
 def test_train_file_check(tmp_path):

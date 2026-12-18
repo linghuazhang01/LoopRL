@@ -28,10 +28,11 @@ args:  # keys = dest names of the vendor rltt_train.py argparse options
   no_gradient_checkpointing: false                   # GRPO script: checkpointing always on
   ref_offload: true                                  # GRPO config: ref.fsdp_config.param_offload
 
-  # data: the 14,684-row merged filtered set (AGENTS.md rule 1; the launcher refuses any other
-  # file), prompts used unchanged;
+  # data (2.6B): the 8,417 rows of the 14,684-row merged filtered set that the base model solved
+  # 1/4 or 2/4 times (AGENTS.md rule 1, user 2026-12-18; the launcher refuses any other file),
+  # prompts used unchanged;
   # MATH-500 for optional validation
-  train_file: ${oc.env:LOOPRL_TRAIN_FILE}
+  train_file: ${oc.env:LOOPRL_TRAIN_FILE_2P6B}  # 8,417 rows, passes 1-2/4 (AGENTS.md 1)
   math500_test_file: ${oc.env:LOOPRL_MATH500_JSONL}
   max_prompt_length: 2048
   max_completion_length: 16384

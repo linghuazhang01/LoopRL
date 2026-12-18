@@ -70,7 +70,7 @@ third_party/ouro_source     官方 Ouro modeling 文件（Apache-2.0，见该目
 
 ## 使用
 
-在本仓库工作的 agent 须遵守 `AGENTS.md`：只用 14,684 条训练集、训练 seed 固定 42、wandb online、每次启动训练前报告全部参数。
+在本仓库工作的 agent 须遵守 `AGENTS.md`：1.4B 只用 14,684 条训练集、2.6B 只用其中答对 1/4、2/4 的 8,417 条、训练 seed 固定 42、wandb online、每次启动训练前报告全部参数。
 其中数据、seed 和 wandb 三条由 launcher 强制检查：训练文件的 SHA256 或行数不对、`args.seed` /
 `data.seed` 不是 42、wandb 不是 online 或项目不是 `looprl-ouro`，都会在启动 Ray 之前拒绝训练
 （dry-run 的 `policy_violations` 列出这些问题）。
@@ -113,7 +113,8 @@ W=/path/to/workdir        # venv、数据、模型、输出都放这里
    ```bash
    export LOOPRL_MODEL_DIR=$W/models/Ouro-2.6B-Thinking-RLTT
    export LOOPRL_OURO_DIR=$W/models/Ouro-2.6B-Thinking        # 只有 RLTT 配置用到
-   export LOOPRL_TRAIN_FILE=$W/data/deepmath_14684/data/train.parquet  # 按下文从 HF 下载
+   export LOOPRL_TRAIN_FILE=$W/data/deepmath_14684/data/train.parquet  # 1.4B，按下文从 HF 下载
+   export LOOPRL_TRAIN_FILE_2P6B=$PWD/data/deepmath14684_passes1to2_8417/train.parquet  # 2.6B，仓库内
    export LOOPRL_MATH500_JSONL=$W/data/math500.jsonl
    export LOOPRL_OUTPUT_DIR=$W/outputs/grpo_run1
    ```
@@ -182,8 +183,8 @@ verl 0.6.1 的 `token-mean` 在每个 micro-batch 内部按 token 平均，再�
 - 模型 Ouro-2.6B-Thinking 全参数，4 次循环。
 - 上游数据：SAPD 的数学训练集，即 G-OPD 发布的 DeepMath-103K 难度 ≥ 6 子集（57,046 题，
   `icemoon28/MOPD-Training-Data` 中的 `DeepMath-103K/train_filtered_level6.parquet`）。
-  当前实验使用下文的 **14,684 条合并过滤训练集**；GRPO、RLTT、PLC 都用同一个
-  `LOOPRL_TRAIN_FILE` 指向它。
+  1.4B 使用下文的 **14,684 条合并过滤训练集**，各方法都用同一个 `LOOPRL_TRAIN_FILE` 指向它；
+  2.6B 使用其中答对 1/4、2/4 的 **8,417 条**（用户 2026-12-18，`LOOPRL_TRAIN_FILE_2P6B`，见下文）。
   prompt 用文件自带的：题目后接 “Please reason step by step, and put your final answer within
   \boxed{}.”，单条 user 消息，再套 Ouro 的 chat template。奖励沿用 RLTT：取最后一个 `\boxed{}`，
   用 `math_verify` 判断与标准答案是否等价，0/1。
@@ -305,6 +306,19 @@ PY
 
 macOS 可将校验命令替换为 `shasum -a 256 -c SHA256SUMS`。下载并校验后，训练入口通过
 `LOOPRL_TRAIN_FILE` 读取这份文件，三种方法使用相同路径。
+
+#### 2.6B 的训练集：答对 1/4、2/4 的 8,417 条（用户 2026-12-18）
+
+`data/deepmath14684_passes1to2_8417/train.parquet` 是 14,684 条里初始模型（Ouro-1.4B-Thinking，每题 4 条）答对 1 或 2 条的题，
+去掉了答对 3 条的 6,267 题。行内容和 schema 与原文件逐字相同、保持原顺序，SHA256
+`ba783e1d003a666941d25636cec4d71ba7bda73ad9afde8d8d4ed4692e417b51`。所有 2.6B 配置的 `args.train_file` 读
+`LOOPRL_TRAIN_FILE_2P6B`，launcher 按 `model.num_hidden_layers` 检查：48 层要求这份，其余要求 14,684 条那份。
+
+```bash
+export LOOPRL_TRAIN_FILE_2P6B=$PWD/data/deepmath14684_passes1to2_8417/train.parquet
+```
+
+构成和注意事项（一部分 1/4、2/4 是 16K 截断造成的；两批判分器不同）见该目录的 README。
 
 #### 仓库内的 12K 过滤分量（2,865 条）
 

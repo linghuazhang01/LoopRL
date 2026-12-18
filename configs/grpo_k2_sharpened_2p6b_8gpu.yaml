@@ -41,7 +41,7 @@ args:  # keys = dest names of the vendor rltt_train.py argparse options
   no_gradient_checkpointing: false
   ref_offload: true
 
-  train_file: ${oc.env:LOOPRL_TRAIN_FILE}
+  train_file: ${oc.env:LOOPRL_TRAIN_FILE_2P6B}  # 8,417 rows, passes 1-2/4 (AGENTS.md 1)
   math500_test_file: ${oc.env:LOOPRL_MATH500_JSONL}
   max_prompt_length: 2048
   max_completion_length: 16384

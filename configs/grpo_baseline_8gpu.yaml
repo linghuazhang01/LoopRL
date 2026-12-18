@@ -1,6 +1,7 @@
 # GRPO baseline on Ouro-2.6B-Thinking, one node with 8 GPUs (stage 1 of the loop-gradient study).
-# Data and lengths follow SAPD: DeepMath-103K level >= 6 with its own prompt (training uses the
-#   14,684-row filtered subset, AGENTS.md rule 1), prompts up to 2,048 tokens, generations up to
+# Data and lengths follow SAPD: DeepMath-103K level >= 6 with its own prompt (2.6B trains on the
+#   8,417-row passes 1/4 + 2/4 subset of the 14,684-row filtered set, AGENTS.md rule 1, user
+#   2026-12-18), prompts up to 2,048 tokens, generations up to
 #   16,384 tokens.
 # Optimisation follows the RLTT paper (Williams & Tureci 2026, arXiv 2602.10520, Table 6), which
 # trains GRPO and RLTT with the same settings, and configs/rltt_baseline.yaml (the 2.6B
@@ -26,10 +27,11 @@ args:  # keys = dest names of grpo_train.py argparse options
   no_lora: true
   no_sft_checkpoint: true
 
-  # data: the 14,684-row merged filtered set (AGENTS.md rule 1; the launcher refuses any other
-  # file: SHA256 and row count are checked), a verl parquet whose prompts are used unchanged.
+  # data (2.6B): the 8,417 rows of the 14,684-row merged filtered set that the base model solved
+  # 1/4 or 2/4 times (AGENTS.md rule 1, user 2026-12-18; the launcher refuses any other file:
+  # SHA256 and row count are checked), a verl parquet whose prompts are used unchanged.
   # MATH-500 for optional validation (vendor conversion, RLTT prompt).
-  train_file: ${oc.env:LOOPRL_TRAIN_FILE}
+  train_file: ${oc.env:LOOPRL_TRAIN_FILE_2P6B}  # 8,417 rows, passes 1-2/4 (AGENTS.md 1)
   math500_test_file: ${oc.env:LOOPRL_MATH500_JSONL}
   max_prompt_length: 2048     # SAPD; longer prompts are filtered out
   max_completion_length: 16384 # SAPD

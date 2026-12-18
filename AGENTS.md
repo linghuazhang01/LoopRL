@@ -7,12 +7,13 @@
 检查训练文件（SHA256、行数）、seed 和 wandb 设置，任一项不符就拒绝训练，并一次列出所有问题；
 没有跳过检查的开关。dry-run 只报告，输出里的 `train_file_check` 和 `policy_violations` 就是检查结果，
 `policy_violations` 必须为空才能启动。规则对应的固定值在 `rltt_baseline/config.py` 的
-`REQUIRED_TRAIN_SHA256`、`REQUIRED_TRAIN_ROWS`、`REQUIRED_SEED`、`REQUIRED_WANDB`。
+`REQUIRED_TRAIN_SHA256`、`REQUIRED_TRAIN_ROWS`（2.6B：`REQUIRED_TRAIN_SHA256_2P6B`、`REQUIRED_TRAIN_ROWS_2P6B`）、
+`REQUIRED_SEED`、`REQUIRED_WANDB`。
 
-## 1. 训练数据：只用 14,684 条合并过滤训练集
+## 1. 训练数据：1.4B 用 14,684 条合并过滤训练集，2.6B 用其中答对 1/4、2/4 的 8,417 条
 
-- 所有训练（GRPO、RLTT、PLC，1.4B 和 2.6B，正式实验和消融）都用同一份数据：
-  **14,684 条合并过滤训练集**。它由 12K 批次过滤出的 2,865 条和 rest45K 批次过滤出的
+- 所有 1.4B 训练（GRPO、RLTT、PLC 及其他方法，正式实验和消融）都用同一份数据：
+  **14,684 条合并过滤训练集**；2.6B 用它的子集（见下面“2.6B 的例外”）。它由 12K 批次过滤出的 2,865 条和 rest45K 批次过滤出的
   11,819 条合并而成。
 
   | 项 | 值 |
@@ -24,8 +25,21 @@
   | Parquet SHA256 | `353b572a7c3a492b1e50d87e4d5195a461950018331c12258ff704d60c480b41` |
 
 - `LOOPRL_TRAIN_FILE` 必须指向这份文件。下载与校验命令见 README“过滤后的训练集”一节。
-- **启动训练前必须核对**：文件的 SHA256 等于上表的值，行数为 14,684。任一项不符就不启动，
-  先告诉用户。
+- **2.6B 的例外（用户 2026-12-18）**：2.6B 的训练（`model.num_hidden_layers: 48` 的所有配置）改用上面这份
+  14,684 条里初始模型答对 1/4 或 2/4 的 **8,417 条**（更难；去掉了 3/4 的 6,267 条）。1.4B 不变。
+
+  | 项 | 值 |
+  |---|---|
+  | 文件 | 本仓库 `data/deepmath14684_passes1to2_8417/train.parquet`（行号和生成方法见同目录 `manifest.json`、`README.md`） |
+  | 条数 | 8,417（1/4：3,896；2/4：4,521） |
+  | Parquet SHA256 | `ba783e1d003a666941d25636cec4d71ba7bda73ad9afde8d8d4ed4692e417b51` |
+  | 环境变量 | `LOOPRL_TRAIN_FILE_2P6B`（2.6B 配置的 `args.train_file`） |
+
+  launcher 按 `model.num_hidden_layers` 选要求的文件：48 层要求 8,417 条这份，其余要求 14,684 条那份；
+  拿错了文件就拒绝启动。dry-run 的 `train_file_required` 写出这次要求的是哪一份。
+- **启动训练前必须核对**：文件的 SHA256 等于对应规模的值，行数为 14,684（1.4B）或 8,417（2.6B）。
+  任一项不符就不启动，先告诉用户。
+- 2026-12-18 之前跑过的 2.6B run 用的是 14,684 条，和之后的 2.6B run 不是同一个训练集，不能放在一起比较。
 - 不要用下面这些数据训练：仓库里的 2,865 条分量
   （`data/deepmath_level6_filter12k_passes1to3_no_yesno_01_truefalse/`）、未过滤的 57,046 题
   `deepmath_level6.parquet`、5,234 题或 3,006 题的中间版本、MATH 训练集。
@@ -53,9 +67,9 @@
 2. 把下面这些内容完整告诉用户，再启动训练：
    - **代码**：`git rev-parse HEAD`、分支名（必须是 `main`）、工作区是否干净。
    - **配置文件**和全部**命令行覆盖**（`cli_overrides`）。
-   - **环境变量**的实际值：`LOOPRL_TRAIN_FILE`、`LOOPRL_MODEL_DIR`、`LOOPRL_OURO_DIR`、
+   - **环境变量**的实际值：`LOOPRL_TRAIN_FILE`（2.6B 是 `LOOPRL_TRAIN_FILE_2P6B`）、`LOOPRL_MODEL_DIR`、`LOOPRL_OURO_DIR`、
      `LOOPRL_MATH500_JSONL`、`LOOPRL_OUTPUT_DIR`。
-   - **数据核对结果**：dry-run 输出的 `train_file_check`（SHA256、行数），以及 `policy_violations`
+   - **数据核对结果**：dry-run 输出的 `train_file_check`（SHA256、行数）、`train_file_required`（这个规模要求的那一份），以及 `policy_violations`
      （必须为空）。
    - **全部参数**：dry-run 输出中的 `vendor_args`（原作脚本的全部参数，包括配置没写、取默认值的）、
      `verl_overrides`（含 `max_num_batched_tokens`、KL、mini-batch、betas、审计设置）、

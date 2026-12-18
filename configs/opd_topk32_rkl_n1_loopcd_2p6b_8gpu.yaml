@@ -31,7 +31,8 @@
 # args.num_generations (1), args.num_prompts_per_batch, data.train_batch_size and
 # ppo_mini_batch_size (256): these configs are NOT in MATCHED_GROUPS and their curves are not
 # step-by-step comparable with the 32 x 8 runs (the same 256 rollouts per step, 8x as many
-# distinct prompts: 100 steps = 25,600 prompts, about 1.7 passes over the 14,684-row training set).
+# distinct prompts: 100 steps = 25,600 prompts, about 3.0 passes over the 2.6B training set,
+# the 8,417-row passes 1/4 + 2/4 subset of the 14,684 rows; AGENTS.md rule 1, user 2026-12-18).
 # Each config = its 1.4B copy (*_1p4b_8gpu.yaml) with the 2.6B model (num_hidden_layers 48) and
 # 256 instead of 512 prompts per step, as the 2.6B group differs from the 1.4B group (the 2.6B
 # group has half the 1.4B group's rollouts per step, user 2026-12-12).
@@ -56,7 +57,7 @@ args:  # keys = dest names of the vendor rltt_train.py argparse options
   no_gradient_checkpointing: false
   ref_offload: true
 
-  train_file: ${oc.env:LOOPRL_TRAIN_FILE}
+  train_file: ${oc.env:LOOPRL_TRAIN_FILE_2P6B}  # 8,417 rows, passes 1-2/4 (AGENTS.md 1)
   math500_test_file: ${oc.env:LOOPRL_MATH500_JSONL}
   max_prompt_length: 2048
   max_completion_length: 16384

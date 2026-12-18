@@ -145,13 +145,18 @@ betas、weight decay、梯度裁剪、KL 系数、temperature、seed、vLLM 参�
    `init_kl_coef: 0.1`、`init_kl_form: k3`。登记在 `MATCHED_GROUPS` 里；`tests/test_plc.py` 检查它与
    PLC 配置只差 `plc` 段和 wandb 命名。它会加载冻结初始模型，每步耗时不能和 GRPO / RLTT 直接比较。
 
-两个组之间只差模型和每步题数（1.4B / 2.6B，`model.num_hidden_layers` 24 / 48；
+两个组之间只差模型、每步题数和训练集（1.4B / 2.6B，`model.num_hidden_layers` 24 / 48；
 `test_each_method_differs_between_sizes_only_in_model_and_batch` 检查两个组都有的方法；PLC 暂无 2.6B 配置）：
 1.4B 每步 64 题 × 8 条（512 条 rollout）、mini-batch 64 题；2.6B 每步 32 题 × 8 条（256 条 rollout）、mini-batch 32 题
 （用户 2026-12-12 把 2.6B 改成 256 条；每题仍采 8 条）。两个组都是梯度累积 1、100 步 = 100 次优化器更新，warmup 10 步
 （1.4B 的 64 题是用户 2026-11-05 指定的；论文 Table 6 是每步 32 题、累积 2、140 步，即每次更新 64 题，
 2.6B 现在每次更新只有 32 题）。2.6B 每次更新用的 rollout 是 1.4B 的一半，两种规模的曲线和每步耗时不能直接比较，
 2026-12-12 之前没有跑过 2.6B 的正式 run。
+训练集（用户 2026-12-18，`AGENTS.md` 规则 1）：1.4B 用 14,684 条（`LOOPRL_TRAIN_FILE`）；2.6B 用其中初始模型答对 1/4、2/4 的
+8,417 条（仓库 `data/deepmath14684_passes1to2_8417/train.parquet`，`LOOPRL_TRAIN_FILE_2P6B`），所有 48 层配置的
+`args.train_file` 都是 `${oc.env:LOOPRL_TRAIN_FILE_2P6B}`。launcher 按层数检查对应文件的 SHA256 和行数，拿错文件就拒绝。
+2.6B 每步 32 题，100 步共 3,200 题，约 0.38 遍；之前的 2.6B run（如果有）用的是 14,684 条，不能和之后的比。
+跨规模比较的测试（`pop_train_files`）把 `train_file` 当作两组之间允许的差别。
 `test_matched_groups_are_one_update_per_step` 锁定这些值，改动要整组一起改。
 
 ## EP-GRPO：外推策略上的 on-policy GRPO（`extrap` 段，用户 2026-11-19 要求）
@@ -263,7 +268,7 @@ betas、weight decay、梯度裁剪、KL 系数、temperature、seed、vLLM 参�
     1.4B 组相同）；`opd_k2_n1` = `opd_k2_loopcd_1p4b_8gpu.yaml` 只改这四个键和 wandb 命名，`opd_full_rkl_n1` 同理对应
     `opd_full_rkl_loopcd_1p4b_8gpu.yaml`。批的组成是共享键，所以这组**不登记在 `MATCHED_GROUPS`**，曲线不能和 64 × 8 的
     run 逐步比较；100 步共 51,200 题，约过 3.5 遍训练集。2.6B 的四份 = 对应的 1.4B 份换模型（48 层）、每步 256 题 × 1
-    （= 2.6B 组每步的 256 条；100 步 25,600 题，约 1.7 遍），与两组之间的差别相同；全词表和 top-k 两份每卡持有约 10.6 GB 的
+    （= 2.6B 组每步的 256 条；100 步 25,600 题，在 2.6B 的 8,417 条训练集上约 3.0 遍），与两组之间的差别相同；全词表和 top-k 两份每卡持有约 10.6 GB 的
     float32 老师。每题 1 条时 verl 的 GRPO advantage 是原始分数，loss 不用。改 1.4B 组的共享参数或这两份对应配置时要同步改这八份。
     每份另有刷新锚版本（用户 2026-12-16）：`opd_<估计>_refresh_kl0025_n1_loopcd_1p4b_8gpu.yaml`（κ 0.025）和
     `opd_<估计>_refresh_kl003_n1_loopcd_2p6b_8gpu.yaml`（κ 0.03），= 对应的冻结份加 `teacher: refresh`、`refresh_threshold`、
