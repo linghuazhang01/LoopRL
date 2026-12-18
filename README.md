@@ -807,7 +807,8 @@ python -m rltt_baseline.launch --config configs/extrap_grpo_loopcd_1p4b_8gpu.yam
   每步多一次冻结模型的逐轮前向，耗时不能和 GRPO 直接比较。
 - 监控：
   - sampled：`opd/reverse_kl_k1`、`opd/reverse_kl_k3`、`opd/teacher_log_prob`、`opd/student_log_prob`、
-    `opd/teacher_prefers_frac`；
+    `opd/teacher_prefers_frac`、`opd/teacher_entropy`（sampled / k2 也有，用户 2026-12-18 加入：老师 π_T 在每个回答位置的
+    全词表熵，含 `boost_cap`，按回答 token 平均；来自老师前向本来就算的熵，不多跑前向，不进 loss）；
   - full：`opd/reverse_kl`、`opd/forward_kl`、`opd/teacher_entropy`、`opd/top1_agree`；
   - 两者都看 `rltt/loop_4_entropy`：老师比 P⁽⁴⁾ 更尖，熵会下降。
 - 评测：ω_eval = 0。参照线是 base + 测试时 LoopCD(w)。

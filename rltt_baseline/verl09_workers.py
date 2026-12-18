@@ -179,6 +179,9 @@ class LoopRLActorRolloutRefWorker(ActorRolloutRefWorker):
             if output is not None:
                 if self.looprl_settings.get("method") == "opd":
                     output["teacher_log_probs"] = anchor["teacher_log_probs"]
+                    teacher_entropy = tu.get(anchor, "teacher_entropy")
+                    if teacher_entropy is not None:
+                        output["teacher_entropy"] = teacher_entropy
                 else:
                     output["init_log_probs_loops"] = anchor["per_loop_log_probs"]
         return output.cpu() if output is not None else None

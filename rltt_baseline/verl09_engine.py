@@ -164,6 +164,9 @@ class OuroFSDPEngine(FSDPEngineWithLMHead):
                 dense["extrap_margin"] = raw.extrap["margin"].float()
             if teacher:
                 dense["teacher_log_probs"] = raw.extrap["log_probs"].float()
+                # the teacher's full-vocabulary entropy at each position (already computed by the
+                # teacher forward, no grad); logged as opd/teacher_entropy, not used by the loss
+                dense["teacher_entropy"] = raw.extrap["entropy"].float()
             if opd_full is not None:
                 # window = all positions but the last; pad back to the label-aligned length
                 for name, value in raw.opd_kd.items():

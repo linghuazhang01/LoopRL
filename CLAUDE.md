@@ -317,6 +317,10 @@ betas、weight decay、梯度裁剪、KL 系数、temperature、seed、vLLM 参�
 - 依赖模型前向的 `return_extrap_log_probs`（sampled）以及 `return_loop_hidden_states` / `return_opd_kd`（full；
   online 老师另需 `opd_online_teacher`），
   **`LOOPRL_MODEL_DIR` 要用 `prepare_model` 重建**。
+- 老师熵指标（用户 2026-12-18）：`sampled` / `k2` 也记 `opd/teacher_entropy`（与 `full` / `topk` 同名同义）：老师引擎
+  （冻结 / 刷新锚的引擎，或在线老师时 actor 自己的 `compute_log_prob`）把 `_chunk_extrap` 本来就算的全词表熵作为
+  `teacher_entropy` 传进 batch，`opd_stats` 按回答 token 求均值（按 micro-batch 平均，与其他 `opd/*` 相同）。含 `boost_cap`、
+  采样温度；不多跑前向、不进 loss，其他指标逐位不变。之前的 sampled / k2 run 没有这个指标。
 - 测试：`tests/test_opd.py`（老师公式、sampled 的期望梯度等于反向 KL 的梯度、全词表 KL 的数值与梯度、loss、
   配置、launcher、verl 0.9 objective）；`tests/test_rltt_baseline_modeling.py` 在真实小模型上测全词表 KL
   （需要 transformers ≥ 4.56）。GPU 端（引擎前向、worker、driver）只能在训练环境验证。

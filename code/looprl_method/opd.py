@@ -535,10 +535,13 @@ def opd_loss(settings: "OPDSettings", log_prob: torch.Tensor, old_log_prob: torc
 
 @torch.no_grad()
 def opd_stats(teacher_log_prob: torch.Tensor, old_log_prob: torch.Tensor,
-              response_mask: torch.Tensor) -> Dict[str, float]:
+              response_mask: torch.Tensor,
+              teacher_entropy: Optional[torch.Tensor] = None) -> Dict[str, float]:
     """Token means over the response of the sampled tokens' teacher and student log-probs and two
     estimates of KL(P^(4) || pi_T): k1 = log p - log t (unbiased, can be negative) and
-    k3 = t/p - 1 - log(t/p) (non-negative)."""
+    k3 = t/p - 1 - log(t/p) (non-negative). ``teacher_entropy`` (the teacher engine's
+    full-vocabulary entropy of pi_T at each position, ``sampled`` / ``k2``) adds
+    ``opd/teacher_entropy``, the same statistic as the ``full`` / ``topk`` estimators log."""
     mask = response_mask.float()
     denom = mask.sum().clamp_min(1.0)
     t, s = teacher_log_prob.float(), old_log_prob.float()
@@ -547,10 +550,16 @@ def opd_stats(teacher_log_prob: torch.Tensor, old_log_prob: torch.Tensor,
     def mean(x):
         return float((x * mask).sum() / denom)
 
-    return {
+    stats = {
         "opd/teacher_log_prob": mean(t),
         "opd/student_log_prob": mean(s),
         "opd/reverse_kl_k1": mean(-log_ratio),
         "opd/reverse_kl_k3": mean(torch.exp(log_ratio.clamp(max=50.0)) - 1.0 - log_ratio),
         "opd/teacher_prefers_frac": mean((log_ratio > 0).float()),
     }
+    if teacher_entropy is not None:
+        if teacher_entropy.shape != teacher_log_prob.shape:
+            raise ValueError(f"teacher entropy {tuple(teacher_entropy.shape)} does not match the "
+                             f"teacher log-probs {tuple(teacher_log_prob.shape)}")
+        stats["opd/teacher_entropy"] = mean(teacher_entropy.float())
+    return stats

@@ -157,6 +157,41 @@ def test_stats():
     assert stats["opd/teacher_prefers_frac"] == pytest.approx(0.5)
     assert stats["opd/teacher_log_prob"] == pytest.approx(-1.5)
     assert stats["opd/student_log_prob"] == pytest.approx(-1.25)
+    assert "opd/teacher_entropy" not in stats  # sampled / k2 without the engine's entropy
+
+
+def test_stats_teacher_entropy():
+    """sampled / k2: the teacher engine's per-position entropy of pi_T, token mean over the
+    response; the other statistics are unchanged."""
+    teacher = torch.tensor([[-1.0, -2.0, -0.5]])
+    old = torch.tensor([[-1.5, -1.0, -0.5]])
+    mask = torch.tensor([[1.0, 1.0, 0.0]])
+    entropy = torch.tensor([[0.3, 0.5, 9.0]])  # the masked position must not count
+    stats = opd.opd_stats(teacher, old, mask, teacher_entropy=entropy)
+    assert stats["opd/teacher_entropy"] == pytest.approx(0.4)
+    base = opd.opd_stats(teacher, old, mask)
+    assert {k: v for k, v in stats.items() if k != "opd/teacher_entropy"} == base
+    with pytest.raises(ValueError, match="teacher entropy"):
+        opd.opd_stats(teacher, old, mask, teacher_entropy=entropy[:, :2])
+
+
+def test_teacher_engine_entropy_is_the_teacher_distribution_entropy():
+    """The entropy the teacher forward returns (``extrap_token_stats``, which the engine now
+    forwards as ``teacher_entropy``) is -sum q log q of the teacher it scores, with the bound."""
+    from rltt_baseline.ouro_rltt.rltt_per_loop import extrap_token_stats, opd_teacher_log_probs
+
+    g = torch.Generator().manual_seed(42)
+    vocab, hidden = 11, 6
+    head = torch.nn.Linear(hidden, vocab, bias=False)
+    with torch.no_grad():
+        head.weight.copy_(torch.randn(vocab, hidden, generator=g))
+    loops = [torch.randn(2, 5, hidden, generator=g) for _ in range(4)]
+    labels = torch.randint(0, vocab, (2, 5), generator=g)
+    for cap in (None, 1.5):
+        out = extrap_token_stats(loops, head, labels, omega=0.5, ref_loop=1, boost_cap=cap)
+        log_q = opd_teacher_log_probs(head(loops[0]), head(loops[-1]), 0.5, boost_cap=cap)
+        _close(out["entropy"], -(log_q.exp() * log_q).sum(-1))
+        _close(out["log_probs"], log_q.gather(-1, labels.unsqueeze(-1)).squeeze(-1))
 
 
 # ---------- settings ----------

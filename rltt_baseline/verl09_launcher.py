@@ -153,7 +153,8 @@ def run(config):
             keys = {"log_probs": "old_log_probs", "entropy": "entropys",
                     "per_loop_log_probs": "old_log_probs_loops",
                     "init_log_probs_loops": "init_log_probs_loops",
-                    "teacher_log_probs": "teacher_log_probs"}
+                    "teacher_log_probs": "teacher_log_probs",
+                    "teacher_entropy": "teacher_entropy"}
             if calculate_sum:
                 keys["sum_pi_squared"] = "sum_pi_squared"
             for source, dest in keys.items():

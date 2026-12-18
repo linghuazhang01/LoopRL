@@ -78,7 +78,8 @@ def objective(config, settings, output, batch):
                                               output["opd_top1_agree"], cfg, mask,
                                               topk_stats=topk_stats))
         else:
-            metrics.update(opd.opd_stats(teacher, batch["old_log_probs"], mask))
+            metrics.update(opd.opd_stats(teacher, batch["old_log_probs"], mask,
+                                         teacher_entropy=batch.get("teacher_entropy")))
     elif method == "grpo":
         loss, metrics = plc.grpo_policy_loss(ell[..., -1], batch["old_log_probs"], advantages,
                                             mask, loss_agg_mode=mode, row_div=row_div, **clip)
