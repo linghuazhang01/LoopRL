@@ -1105,34 +1105,53 @@ def test_beta005_config_is_grpo_k2_with_beta_0_05(env):
     assert cfg.wandb.run_name == "grpo-k2-loopcd-w0.5-beta0.05-1p4b"  # tpw90n1q's run name
 
 
-def test_opd_k2_config_is_the_frozen_anchor_config_without_the_grpo_term(env):
-    # user 2026-12-07: ablation of the reward term; only opd.rl_coef and the wandb naming differ
-    name = "opd_k2_loopcd_beta005_1p4b_8gpu.yaml"
-    new, base = _naming_free(name), _naming_free(BETA005_CONFIG.name)
+PURE_SAMPLED = "opd_sampled_loopcd_1p4b_8gpu.yaml"
+REFRESH_KL0025 = "grpo_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml"
+
+
+def test_pure_opd_sampled_config_is_the_frozen_anchor_config_as_pure_sampled_opd(env):
+    # user 2026-12-18: pure OPD (no reward, no beta) with the sampled-token estimator replaces the
+    # pure-k2 configs; it is the frozen-anchor GRPO + k2 config with estimator sampled, rl_coef 0
+    # and kd_coef 1
+    new, base = _naming_free(PURE_SAMPLED), _naming_free(BETA005_CONFIG.name)
+    assert new["opd"].pop("estimator") == "sampled" and base["opd"].pop("estimator") == "k2"
     assert new["opd"].pop("rl_coef") == 0.0 and base["opd"].pop("rl_coef") == 1.0
-    assert new == base
-    cfg = rcfg.load_config(str(paths.config_file(name)))
-    s = rcfg.opd_settings(cfg)
-    assert s == opd.OPDSettings(**{**BETA005_SECTION, "rl_coef": 0.0})
-    assert s.rl_coef == 0.0 and s.kd_coef == 0.05 and s.estimator == "k2"
-    assert not s.pure_distillation  # weighted branch: loss = 0.05 * k2, loss_term/pg = 0
-    assert rcfg.loss_agg_settings(cfg).mode == "seq-mean-token-mean"
-    assert cfg.wandb.run_name == "opd-k2-loopcd-w0.5-beta0.05-1p4b"
-
-
-def test_pure_opd_config_is_the_distillation_only_config_without_beta(env):
-    # user 2026-12-15: the reward-free loss written without beta (kd_coef 1): only opd.kd_coef
-    # and the wandb naming differ from the beta = 0.05 distillation-only config
-    name = "opd_k2_loopcd_1p4b_8gpu.yaml"
-    new, base = _naming_free(name), _naming_free("opd_k2_loopcd_beta005_1p4b_8gpu.yaml")
     assert new["opd"].pop("kd_coef") == 1.0 and base["opd"].pop("kd_coef") == 0.05
     assert new == base
-    cfg = rcfg.load_config(str(paths.config_file(name)))
+    cfg = rcfg.load_config(str(paths.config_file(PURE_SAMPLED)))
     s = rcfg.opd_settings(cfg)
-    assert s == opd.OPDSettings(**{**BETA005_SECTION, "rl_coef": 0.0, "kd_coef": 1.0})
-    assert s.pure_distillation and s.estimator == "k2" and s.teacher == "frozen"
+    assert s == opd.OPDSettings(**{**SAMPLED_SECTION, "rl_coef": 0.0, "kd_coef": 1.0})
+    assert s.pure_distillation and s.sampled_teacher and s.teacher == "frozen"
     assert rcfg.loss_agg_settings(cfg).mode == "seq-mean-token-mean"
-    assert cfg.wandb.run_name == "opd-k2-loopcd-w0.5-1p4b"
+    assert cfg.wandb.run_name == "opd-sampled-loopcd-w0.5-1p4b"
+
+
+def test_pure_opd_sampled_config_is_opd_loopcd_with_the_grpo_aggregation(env):
+    # opd_loopcd_1p4b_8gpu.yaml is the same method with Dr. GRPO's aggregation
+    new, base = _naming_free(PURE_SAMPLED), _naming_free("opd_loopcd_1p4b_8gpu.yaml")
+    assert new.pop("loss_agg") == {"mode": "seq-mean-token-mean"}
+    assert base.pop("loss_agg") == {"mode": "drgrpo", "norm_len": 16384}
+    for key in ("rl_coef", "kd_coef"):  # written out here, defaults there
+        new["opd"].pop(key)
+    assert new == base
+
+
+@pytest.mark.parametrize("agg", ["seq-mean-token-mean", "token-mean"])
+def test_pure_sampled_opd_has_the_pure_k2_gradient_at_ratio_one(agg):
+    # why the pure-k2 configs were removed (user 2026-12-18): one update per step, so the PPO
+    # ratio is 1 and -A grad log P (sampled) equals -R grad log P (k2); losses differ, not grads
+    torch.manual_seed(0)
+    logits = torch.randn(3, 5, requires_grad=True)
+    log_prob = -F.softplus(logits)
+    teacher, mask = torch.randn(3, 5), torch.tensor([[1.0] * 5, [1.0] * 3 + [0.0] * 2, [1.0] * 5])
+    grads = {}
+    for estimator in ("sampled", "k2"):
+        s = opd.OPDSettings.from_mapping({"enabled": True, "estimator": estimator,
+                                          "rl_coef": 0.0, "kd_coef": 1.0})
+        loss, _ = opd.opd_loss(s, log_prob, log_prob.detach(), mask, 0.2,
+                               teacher_log_prob=teacher, loss_agg_mode=agg)
+        grads[estimator] = torch.autograd.grad(loss, logits, retain_graph=True)[0]
+    torch.testing.assert_close(grads["sampled"], grads["k2"], rtol=1e-5, atol=1e-7)
 
 
 def test_pure_opd_loss_is_20_times_the_beta_0_05_loss():
@@ -1156,62 +1175,18 @@ def test_pure_opd_loss_is_20_times_the_beta_0_05_loss():
     torch.testing.assert_close(grads[1.0][1], 20 * grads[0.05][1], rtol=1e-5, atol=1e-8)
 
 
-def test_opd_k2_dry_run(env, capsys, monkeypatch):
+def test_pure_opd_sampled_dry_run(env, capsys, monkeypatch):
     from rltt_baseline import launch
 
     _clean_launch_env(monkeypatch)
-    name = "opd_k2_loopcd_beta005_1p4b_8gpu.yaml"
-    assert launch.main(["--config", str(paths.config_file(name)), "--dry-run"]) == 0
+    assert launch.main(["--config", str(paths.config_file(PURE_SAMPLED)), "--dry-run"]) == 0
     resolved = json.loads(capsys.readouterr().out)
     ar = resolved["verl_overrides"]["actor_rollout_ref"]
-    assert ar["actor"]["opd"] == {**BETA005_SECTION, "rl_coef": 0.0, "teacher": "frozen",
-                                  **EXTRA_DEFAULTS}
+    assert ar["actor"]["opd"] == {**SAMPLED_SECTION, **COEF_DEFAULTS}
     assert ar["loss_agg"] == {"mode": "seq-mean-token-mean", "norm_len": None}
     assert "engine_kwargs" not in ar["rollout"]  # ordinary last-loop rollout
     assert resolved["reference_policy"].startswith("opd teacher: ")
-    assert resolved["config"]["wandb"]["run_name"] == "opd-k2-loopcd-w0.5-beta0.05-1p4b"
-
-
-OPD_K2_REFRESH = "opd_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml"
-REFRESH_KL0025 = "grpo_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml"
-
-
-def test_opd_k2_refresh_config_is_the_kl0025_config_without_the_grpo_term(env):
-    # user 2026-12-09: the reward ablation of the refreshed anchor; only opd.rl_coef and the
-    # wandb naming differ from the kappa = 0.025 config
-    new, base = _naming_free(OPD_K2_REFRESH), _naming_free(REFRESH_KL0025)
-    assert new["opd"].pop("rl_coef") == 0.0 and base["opd"].pop("rl_coef") == 1.0
-    assert new == base
-    cfg = rcfg.load_config(str(paths.config_file(OPD_K2_REFRESH)))
-    s = rcfg.opd_settings(cfg)
-    assert s == opd.OPDSettings(**{**BETA005_SECTION, **FAMILY[REFRESH_KL0025], "rl_coef": 0.0})
-    assert s.refresh_teacher and not s.pure_distillation  # loss = 0.05 * k2
-    assert rcfg.loss_agg_settings(cfg).mode == "seq-mean-token-mean"
-    assert cfg.wandb.run_name == "opd-k2-refresh-kl0.025-loopcd-w0.5-beta0.05-1p4b"
-
-
-def test_opd_k2_refresh_config_is_the_frozen_opd_k2_config_with_the_refresh_rule(env):
-    # the other side of the 2 x 2: the frozen-teacher distillation-only config plus the refresh keys
-    new, base = _naming_free(OPD_K2_REFRESH), _naming_free("opd_k2_loopcd_beta005_1p4b_8gpu.yaml")
-    for key, value in FAMILY[REFRESH_KL0025].items():
-        assert new["opd"].pop(key) == value, key
-    assert new == base
-
-
-def test_opd_k2_refresh_dry_run(env, capsys, monkeypatch):
-    from rltt_baseline import launch
-
-    _clean_launch_env(monkeypatch)
-    assert launch.main(["--config", str(paths.config_file(OPD_K2_REFRESH)), "--dry-run"]) == 0
-    resolved = json.loads(capsys.readouterr().out)
-    ar = resolved["verl_overrides"]["actor_rollout_ref"]
-    assert ar["actor"]["opd"] == {**BETA005_SECTION, "teacher": "frozen", **EXTRA_DEFAULTS,
-                                  **FAMILY[REFRESH_KL0025], "rl_coef": 0.0}
-    assert ar["loss_agg"] == {"mode": "seq-mean-token-mean", "norm_len": None}
-    assert "engine_kwargs" not in ar["rollout"]  # ordinary last-loop rollout
-    assert resolved["reference_policy"].startswith("opd teacher (refreshed anchor): ")
-    assert resolved["config"]["wandb"]["run_name"] == (
-        "opd-k2-refresh-kl0.025-loopcd-w0.5-beta0.05-1p4b")
+    assert resolved["config"]["wandb"]["run_name"] == "opd-sampled-loopcd-w0.5-1p4b"
 
 
 @pytest.mark.parametrize("name", sorted(FAMILY))
@@ -1273,12 +1248,13 @@ def test_refresh_w03_dry_run(env, capsys, monkeypatch):
         "grpo-k2-refresh-kl0.01-loopcd-w0.3-beta0.05-1p4b")
 
 
-OPD_REFRESH_W03 = "opd_k2_refresh_w03_kl001_loopcd_1p4b_8gpu.yaml"
+OPD_REFRESH_W03 = "opd_sampled_refresh_w03_kl001_loopcd_1p4b_8gpu.yaml"
 
 
-def test_opd_refresh_w03_config_is_the_w03_config_as_pure_opd(env):
-    # user 2026-12-18: pure OPD (no reward, no beta) on the refreshed anchor with w 0.3, KL 0.01
+def test_opd_refresh_w03_config_is_the_w03_config_as_pure_sampled_opd(env):
+    # user 2026-12-18: pure OPD (sampled, no reward, no beta), refreshed anchor, w 0.3, KL 0.01
     new, base = _naming_free(OPD_REFRESH_W03), _naming_free(REFRESH_W03)
+    assert new["opd"].pop("estimator") == "sampled" and base["opd"].pop("estimator") == "k2"
     assert new["opd"].pop("rl_coef") == 0.0 and base["opd"].pop("rl_coef") == 1.0
     assert new["opd"].pop("kd_coef") == 1.0 and base["opd"].pop("kd_coef") == 0.05
     assert new == base
@@ -1286,11 +1262,11 @@ def test_opd_refresh_w03_config_is_the_w03_config_as_pure_opd(env):
     s = rcfg.opd_settings(cfg)
     assert s.pure_distillation and s.refresh_teacher and s.boost_cap is None
     assert (s.omega, s.refresh_threshold, s.refresh_window) == (0.3, 0.01, 5)
-    assert cfg.wandb.run_name == "opd-k2-refresh-kl0.01-loopcd-w0.3-1p4b"
+    assert cfg.wandb.run_name == "opd-sampled-refresh-kl0.01-loopcd-w0.3-1p4b"
 
 
 def test_opd_refresh_w03_config_is_pure_opd_with_the_refresh_rule(env):
-    new, base = _naming_free(OPD_REFRESH_W03), _naming_free("opd_k2_loopcd_1p4b_8gpu.yaml")
+    new, base = _naming_free(OPD_REFRESH_W03), _naming_free(PURE_SAMPLED)
     assert new["opd"].pop("omega") == 0.3 and base["opd"].pop("omega") == 0.5
     for key, value in {"teacher": "refresh", "refresh_threshold": 0.01,
                        "refresh_window": 5}.items():
@@ -1305,12 +1281,12 @@ def test_opd_refresh_w03_dry_run(env, capsys, monkeypatch):
     assert launch.main(["--config", str(paths.config_file(OPD_REFRESH_W03)), "--dry-run"]) == 0
     resolved = json.loads(capsys.readouterr().out)
     ar = resolved["verl_overrides"]["actor_rollout_ref"]
-    assert ar["actor"]["opd"] == {**BETA005_SECTION, "teacher": "frozen", **EXTRA_DEFAULTS,
-                                  **FAMILY[REFRESH_KL0025], "omega": 0.3,
-                                  "refresh_threshold": 0.01, "rl_coef": 0.0, "kd_coef": 1.0}
+    assert ar["actor"]["opd"] == {**SAMPLED_SECTION, **COEF_DEFAULTS, **FAMILY[REFRESH_KL0025],
+                                  "omega": 0.3, "refresh_threshold": 0.01}
     assert ar["loss_agg"] == {"mode": "seq-mean-token-mean", "norm_len": None}
     assert resolved["reference_policy"].startswith("opd teacher (refreshed anchor): ")
-    assert resolved["config"]["wandb"]["run_name"] == "opd-k2-refresh-kl0.01-loopcd-w0.3-1p4b"
+    assert resolved["config"]["wandb"]["run_name"] == (
+        "opd-sampled-refresh-kl0.01-loopcd-w0.3-1p4b")
 
 
 @pytest.mark.parametrize("stem", ["grpo_k2_loopcd_beta005", "grpo_k2_refresh_kl003_loopcd",

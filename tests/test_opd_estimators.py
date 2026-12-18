@@ -35,8 +35,10 @@ def env(monkeypatch):
         monkeypatch.setenv(k, v)
 
 
-STEMS = {"sampled": "opd_sampled_n1_loopcd", "k2": "opd_k2_n1_loopcd",  # k2: the reference
-         "topk": "opd_topk32_rkl_n1_loopcd", "full": "opd_full_rkl_n1_loopcd"}
+# three estimators; sampled is the reference. Pure k2 is the sampled-token estimator at ratio 1, so
+# its configs were removed (user 2026-12-18)
+STEMS = {"sampled": "opd_sampled_n1_loopcd", "topk": "opd_topk32_rkl_n1_loopcd",
+         "full": "opd_full_rkl_n1_loopcd"}
 SIZES = {"1.4B": "1p4b", "2.6B": "2p6b"}
 N1_GROUPS = {size: {est: f"{stem}_{tag}_8gpu.yaml" for est, stem in STEMS.items()}
              for size, tag in SIZES.items()}
@@ -244,17 +246,17 @@ def _pop(d, path):
 @pytest.mark.parametrize("estimator", sorted(STEMS))
 def test_group_configs_differ_only_in_the_estimator(env, size, estimator):
     group = N1_GROUPS[size]
-    new, ref = _naming_free(group[estimator]), _naming_free(group["k2"])
+    new, ref = _naming_free(group[estimator]), _naming_free(group["sampled"])
     new_opd, ref_opd = new.pop("opd"), ref.pop("opd")
-    assert new == ref  # loss_agg included: seq-mean-token-mean in all four
-    assert ref_opd == {**OPD_SECTION, "estimator": "k2"}
+    assert new == ref  # loss_agg included: seq-mean-token-mean in all three
+    assert ref_opd == {**OPD_SECTION, "estimator": "sampled"}
     extra = {"topk": 32} if estimator == "topk" else {}
     assert new_opd == {**OPD_SECTION, "estimator": estimator, **extra}
     cfg = rcfg.load_config(str(paths.config_file(group[estimator])))
     s = rcfg.opd_settings(cfg)
     assert s.pure_distillation and s.teacher == "frozen" and s.divergence == "reverse"
     assert rcfg.loss_agg_settings(cfg).mode == "seq-mean-token-mean"
-    form = {"sampled": "sampled", "k2": "k2", "topk": "topk32-rkl", "full": "full-rkl"}[estimator]
+    form = {"sampled": "sampled", "topk": "topk32-rkl", "full": "full-rkl"}[estimator]
     assert cfg.wandb.run_name == f"opd-{form}-n1-loopcd-w0.5-{SIZES[size]}"
     assert cfg.model.num_hidden_layers == LAYERS[size]
     assert cfg.args.num_generations == 1
@@ -268,7 +270,7 @@ def test_group_configs_differ_only_in_the_estimator(env, size, estimator):
 def test_group_is_the_1p4b_group_with_one_rollout_per_prompt(env):
     # the shared settings equal the 1.4B group's except the group size, the prompts per step and
     # the mini-batch: the same 512 rollouts per step, one update per step, 100 steps
-    new, old = _naming_free(N1_GROUP["k2"]), _naming_free("opd_k2_loopcd_1p4b_8gpu.yaml")
+    new, old = _naming_free(N1_GROUP["sampled"]), _naming_free("opd_sampled_loopcd_1p4b_8gpu.yaml")
     for path, (n1, group) in BATCH_PATHS.items():
         assert _pop(new, path) == n1 and _pop(old, path) == group, path
     assert new == old
@@ -307,7 +309,7 @@ def test_groups_are_not_matched_groups(env):
 
 @pytest.mark.parametrize("size", sorted(SIZES))
 @pytest.mark.parametrize("estimator,status", [
-    ("sampled", "opd teacher: "), ("k2", "opd teacher: "),
+    ("sampled", "opd teacher: "),
     ("topk", "opd teacher (full vocabulary, KL on the teacher's top-32 tokens, renormalised)"),
     ("full", "opd teacher (full vocabulary)"),
 ])
@@ -345,8 +347,7 @@ def test_topk_overrides(env):
 # ---------- the refreshed-anchor copies (user 2026-12-16) ----------
 
 KAPPA = {"1.4B": (0.025, "kl0025"), "2.6B": (0.03, "kl003")}
-REFRESH_STEMS = {"sampled": "opd_sampled", "k2": "opd_k2", "topk": "opd_topk32_rkl",
-                 "full": "opd_full_rkl"}
+REFRESH_STEMS = {"sampled": "opd_sampled", "topk": "opd_topk32_rkl", "full": "opd_full_rkl"}
 
 
 def _refresh_name(size, estimator):
@@ -368,7 +369,7 @@ def test_refresh_configs_are_the_frozen_configs_with_the_refresh_rule(env, size,
     s = rcfg.opd_settings(cfg)
     assert s.refresh_teacher and s.pure_distillation and s.estimator == estimator
     assert s.refresh_rule().threshold == kappa
-    form = {"sampled": "sampled", "k2": "k2", "topk": "topk32-rkl", "full": "full-rkl"}[estimator]
+    form = {"sampled": "sampled", "topk": "topk32-rkl", "full": "full-rkl"}[estimator]
     assert cfg.wandb.run_name == (f"opd-{form}-refresh-{KAPPA[size][1]}-n1-loopcd-w0.5-"
                                   f"{SIZES[size]}")
     assert "refresh-anchor" in cfg.wandb.tags and "frozen-base" not in cfg.wandb.tags
@@ -377,7 +378,6 @@ def test_refresh_configs_are_the_frozen_configs_with_the_refresh_rule(env, size,
 @pytest.mark.parametrize("size", sorted(SIZES))
 @pytest.mark.parametrize("estimator,status,statistic", [
     ("sampled", "opd teacher (refreshed anchor): ", "KL k1"),
-    ("k2", "opd teacher (refreshed anchor): ", "KL k1"),
     ("topk", "opd teacher (refreshed anchor, KL on the teacher's top-32 tokens, renormalised): ",
      "top-k renormalised KL"),
     ("full", "opd teacher (refreshed anchor, full vocabulary): ", "full-vocabulary KL"),

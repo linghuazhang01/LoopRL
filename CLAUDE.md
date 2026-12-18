@@ -50,19 +50,17 @@ launcher 会强制检查 `AGENTS.md` 的规则 1、2、4（训练文件 SHA256 �
 | 1.4B：GRPO + k2（KDRL 形式，老师同 OPD，β = 0.01） | — | — | `grpo_k2_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B：GRPO + k2，实时老师（当前模型的 LoopCD 分布，stop-gradient，β = 0.05） | — | — | `grpo_k2_online_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B / 2.6B：合并论文 Ours，冻结锚（GRPO + k2，β = 0.05，w = 0.5；1.4B 即 run `tpw90n1q` 的设置） | — | — | `grpo_k2_loopcd_beta005_1p4b_8gpu.yaml` / `grpo_k2_loopcd_beta005_2p6b_8gpu.yaml`（方法段 `opd`） |
-| 1.4B：只蒸馏（冻结锚的配置去掉 GRPO 项，`opd.rl_coef` 0；用户 2026-12-07：奖励项的消融） | — | — | `opd_k2_loopcd_beta005_1p4b_8gpu.yaml`（方法段 `opd`） |
-| 1.4B：纯 OPD（上一行去掉 β：`opd.kd_coef` 1，loss 就是 k2 项；用户 2026-12-15） | — | — | `opd_k2_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
-| 1.4B / 2.6B：纯 OPD 的四种估计，每题 1 条（**不在对照组里**：512 / 256 题 × 1；用户 2026-12-16；见下） | — | — | `opd_sampled_n1_` / `opd_k2_n1_` / `opd_topk32_rkl_n1_` / `opd_full_rkl_n1_loopcd_{1p4b,2p6b}_8gpu.yaml`（方法段 `opd`） |
-| 1.4B / 2.6B：上一行的刷新锚版本（κ = 0.025 / 0.03，D 用各自的估计；**不在对照组里**；用户 2026-12-16） | — | — | `opd_{sampled,k2,topk32_rkl,full_rkl}_refresh_kl0025_n1_loopcd_1p4b_8gpu.yaml` / `..._refresh_kl003_n1_loopcd_2p6b_8gpu.yaml`（方法段 `opd`） |
+| 1.4B：纯 OPD（采样 token 估计，没有奖励、没有 β：`rl_coef` 0、`kd_coef` 1；用户 2026-12-18 替换删掉的纯 k2 配置，见下） | — | — | `opd_sampled_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
+| 1.4B / 2.6B：纯 OPD 的三种估计，每题 1 条（**不在对照组里**：512 / 256 题 × 1；用户 2026-12-16；见下） | — | — | `opd_sampled_n1_` / `opd_topk32_rkl_n1_` / `opd_full_rkl_n1_loopcd_{1p4b,2p6b}_8gpu.yaml`（方法段 `opd`） |
+| 1.4B / 2.6B：上一行的刷新锚版本（κ = 0.025 / 0.03，D 用各自的估计；**不在对照组里**；用户 2026-12-16） | — | — | `opd_{sampled,topk32_rkl,full_rkl}_refresh_kl0025_n1_loopcd_1p4b_8gpu.yaml` / `..._refresh_kl003_n1_loopcd_2p6b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B / 2.6B：合并论文主方法，刷新锚，固定阈值（同上，`teacher: refresh`，最近 5 步平均 KL < 0.03） | — | — | `grpo_k2_refresh_kl003_loopcd_1p4b_8gpu.yaml` / `grpo_k2_refresh_kl003_loopcd_2p6b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B / 2.6B：合并论文主方法，刷新锚，相对阈值（同上，最近 5 步平均 KL < 0.7 × 前 5 步平均） | — | — | `grpo_k2_refresh_init07_loopcd_1p4b_8gpu.yaml` / `grpo_k2_refresh_init07_loopcd_2p6b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B：刷新锚，固定阈值 0.025（同上，最近 5 步平均 KL < 0.025；用户 2026-12-06：阈值调低、刷新自然变少，不设刷新上限） | — | — | `grpo_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B：刷新锚，外推减小（κ = 0.025 的配置改 `opd.omega` 0.3、`refresh_threshold` 0.01；用户 2026-12-18，见下） | — | — | `grpo_k2_refresh_w03_kl001_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
-| 1.4B：纯 OPD + 刷新锚，外推减小（上一行去掉 GRPO 项和 β：`rl_coef` 0、`kd_coef` 1；也 = 纯 OPD 配置加 w 0.3 和刷新规则；用户 2026-12-18） | — | — | `opd_k2_refresh_w03_kl001_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
-| 1.4B：只蒸馏 + 刷新锚（κ = 0.025 的配置去掉 GRPO 项，`opd.rl_coef` 0；用户 2026-12-09：刷新锚下奖励项的消融） | — | — | `opd_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
-| 1.4B：纯 OPD + 刷新锚 + 有界老师（κ = 0.025 的只蒸馏配置改 `opd.kd_coef` 1、加 `opd.boost_cap` 1.5：老师对任何 token 不超过锚第 4 轮概率的 1.5 倍；用户 2026-12-18） | — | — | `opd_k2_refresh_kl0025_cap15_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
-| 1.4B：纯 OPD + 在线老师 + 有界老师（纯 OPD 配置改 `teacher: online`、加 `opd.boost_cap` 1.5；用户 2026-12-18） | — | — | `opd_k2_online_cap15_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
-| 1.4B：纯 OPD 的四种估计 + 有界老师，每题 1 条（上界 1.5；刷新锚 κ = 0.025 四份、在线老师四份；**不在对照组里**：512 题 × 1；用户 2026-12-18） | — | — | `opd_{sampled,k2,topk32_rkl,full_rkl}_refresh_kl0025_cap15_n1_loopcd_1p4b_8gpu.yaml` / `opd_{sampled,k2,topk32_rkl,full_rkl}_online_cap15_n1_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
+| 1.4B：纯 OPD（采样 token）+ 刷新锚，外推减小（纯 OPD 配置加 w 0.3 和刷新规则 κ 0.01；用户 2026-12-18） | — | — | `opd_sampled_refresh_w03_kl001_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
+| 1.4B：纯 OPD（采样 token）+ 刷新锚 κ 0.025 + 有界老师（`opd.boost_cap` 1.5：老师对任何 token 不超过锚第 4 轮概率的 1.5 倍；用户 2026-12-18） | — | — | `opd_sampled_refresh_kl0025_cap15_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
+| 1.4B：纯 OPD（采样 token）+ 在线老师 + 有界老师（纯 OPD 配置改 `teacher: online`、加 `opd.boost_cap` 1.5；用户 2026-12-18） | — | — | `opd_sampled_online_cap15_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
+| 1.4B：纯 OPD 的三种估计 + 有界老师，每题 1 条（上界 1.5；刷新锚 κ = 0.025 三份、在线老师三份；**不在对照组里**：512 题 × 1；用户 2026-12-18） | — | — | `opd_{sampled,topk32_rkl,full_rkl}_refresh_kl0025_cap15_n1_loopcd_1p4b_8gpu.yaml` / `opd_{sampled,topk32_rkl,full_rkl}_online_cap15_n1_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B / 2.6B：冻结变尖老师（老师 ∝ (P⁽⁴⁾_base)^1.5，没有 loop-1 项） | — | — | `grpo_k2_sharpened_1p4b_8gpu.yaml` / `grpo_k2_sharpened_2p6b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B：冻结 w = 0（老师是 base 自己的第 4 轮） | — | — | `grpo_k2_w0_1p4b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B：GRPO + clip-higher（`clip_ratio_high` 0.28） | `grpo_cliphigher_1p4b_8gpu.yaml` | — | — |
@@ -232,44 +230,37 @@ betas、weight decay、梯度裁剪、KL 系数、temperature、seed、vLLM 参�
       去掉 loop-1 项，等于 base 第 4 轮在温度 2/3 下的分布。依赖模型前向的 `extrap_contrast`（2026-12-02 加入），
       **`LOOPRL_MODEL_DIR` 要用 `prepare_model` 重建**。只支持 `sampled` / `k2`。
     - `opd.omega: 0.0`（`grpo_k2_w0_1p4b_8gpu.yaml`）：老师是 base 自己的第 4 轮（只有 KL 拉回初始模型）。
-    - `opd.rl_coef: 0.0`（`opd_k2_loopcd_beta005_1p4b_8gpu.yaml`，用户 2026-12-07：奖励项的消融）：只蒸馏，
-      loss = 0.05 × k2 项。`tests/test_opd.py` 检查它与冻结锚配置只差 `opd.rl_coef` 和 wandb 命名。结果奖励照常
-      计算和记录，但不进入 loss；wandb 的 `loss/pg` 为 0。改冻结锚配置时要同步改它。
-    - `opd.kd_coef: 1.0`（`opd_k2_loopcd_1p4b_8gpu.yaml`，用户 2026-12-15）：纯 OPD，= 上面的只蒸馏配置把 β 从 0.05 改成 1、
-      换 wandb 命名（`tests/test_opd.py` 检查）。起因是 benchmark 上奖励项没有带来可检测的增益，无奖励的 loss 不再需要
-      只用来和 GRPO 项配平的 β。梯度方向相同、大 20 倍；AdamW 对梯度的常数倍不敏感，差别只来自 ε 和梯度裁剪
-      （β = 0.05 的 GRPO + k2 run 裁剪前范数 0.1–0.8，这里预计每步都超过裁剪阈值），所以训练预计接近但不等于
-      β = 0.05 的只蒸馏 run，两者分开报告。走 `pure_distillation` 分支，wandb 的 `loss/kd` 是 k2 项本身、`loss/pg` 为 0。
-      刷新阈值按 k1 计，不受 β 影响；刷新锚的纯 OPD 用 `opd_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml` 加
-      `opd.kd_coef=1.0` 覆盖。改只蒸馏配置时要同步改它。
+    - **纯 k2 配置已删除（用户 2026-12-18）**：没有 GRPO 项时，每步一次更新下 PPO 比率恒为 1，`sampled` 的梯度
+      −A_j·∇log P⁽⁴⁾ 与 `k2` 的 −R_j·∇log P⁽⁴⁾ 相同（`tests/test_opd.py::test_pure_sampled_opd_has_the_pure_k2_gradient_at_ratio_one`），
+      所以纯蒸馏只保留 `sampled`。删掉的 12 份 `opd_k2_*`：只蒸馏 β 0.05 两份（冻结锚、刷新锚 κ 0.025，run `m0w5gp3f`）、纯 OPD、
+      刷新锚 w 0.3、两份有界老师，以及每题 1 条的 k2 六份。没有 sampled 版本的 4 种 64 × 8 设置改写成 sampled（只换 `estimator`
+      和 wandb 命名，登记在 `MATCHED_GROUPS`）：`opd_sampled_loopcd_1p4b_8gpu.yaml`（纯 OPD，冻结老师；= `opd_loopcd_1p4b_8gpu.yaml`
+      换成 `seq-mean-token-mean` 聚合）、`opd_sampled_refresh_w03_kl001_loopcd_1p4b_8gpu.yaml`、`opd_sampled_refresh_kl0025_cap15_loopcd_1p4b_8gpu.yaml`、
+      `opd_sampled_online_cap15_loopcd_1p4b_8gpu.yaml`。k2 估计本身保留，GRPO + k2 的配置不变。删除前用 k2 配置跑过的 run，
+      配置以其输出目录的 `rltt_baseline_config.yaml` 和 git 历史为准。
     - `opd.omega: 0.3` + 刷新锚 κ = 0.01（`grpo_k2_refresh_w03_kl001_loopcd_1p4b_8gpu.yaml`，用户 2026-12-18）：= κ0.025 配置
       （run `fiz1vsif` 的设置）改 `omega: 0.3`、`refresh_threshold: 0.01`、换 wandb 命名（`tests/test_opd.py` 检查），老师仍是 LoopCD
       形式（没有 `boost_cap`）。目的：每阶段外推更小，减缓刷新连乘带来的熵下降。κ 是估计：阶段起点的 KL ≈ (w²/2)·Var_a(log P⁽⁴⁾ − log P⁽¹⁾)，
       w = 0.5 时第 1–5 步 k1 均值 0.0436、0.025 是它的 57%；w = 0.3 时起点约 0.016–0.019，0.01 约是 53–64%。没有在 w = 0.3 上标定；
       冻结下限若不随 w² 缩小，这个 run 可能一次都不刷新（等于 w = 0.3 的冻结锚），刷新步要和结果一起报告。老师与 w = 0.5 的 run 不同，
       比较看 benchmark。改 κ0.025 配置时要同步改它。
-      纯 OPD 版本 `opd_k2_refresh_w03_kl001_loopcd_1p4b_8gpu.yaml`（用户 2026-12-18）= 它改 `rl_coef: 0`、`kd_coef: 1`、换 wandb 命名；
-      也 = 纯 OPD 配置 `opd_k2_loopcd_1p4b_8gpu.yaml` 改 `omega: 0.3`、加 `teacher: refresh`、`refresh_threshold: 0.01`、`refresh_window: 5`
-      （`tests/test_opd.py` 两边都检查）。κ 按 k1 计、不受 β 影响，但没有 GRPO 项时 KL 下降速度可能不同，刷新步不强制与 GRPO + k2 版本相同。
+      纯 OPD 版本 `opd_sampled_refresh_w03_kl001_loopcd_1p4b_8gpu.yaml`（用户 2026-12-18，采样 token 估计）= 它改 `estimator: sampled`、
+      `rl_coef: 0`、`kd_coef: 1`、换 wandb 命名；也 = 纯 OPD 配置 `opd_sampled_loopcd_1p4b_8gpu.yaml` 改 `omega: 0.3`、加 `teacher: refresh`、
+      `refresh_threshold: 0.01`、`refresh_window: 5`（`tests/test_opd.py` 两边都检查）。κ 按 k1 计、不受 β 影响，但没有 GRPO 项时 KL 下降速度可能不同，刷新步不强制与 GRPO + k2 版本相同。
       改这两份基准配置时要同步改它。
-    - `opd.rl_coef: 0.0` + 刷新锚（`opd_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml`，用户 2026-12-09：刷新锚下奖励项的消融）：
-      = `grpo_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml` 改 `rl_coef: 0`、换 wandb 命名；也 = 上面的只蒸馏配置加
-      `teacher: refresh`、`refresh_threshold: 0.025`、`refresh_window: 5`（`tests/test_opd.py` 两边都检查）。和冻结的那一对合起来
-      是 2 × 2（有无奖励 × 冻结 / 刷新）。刷新**规则**与主方法相同，刷新**步**不强制相同：没有 GRPO 项时 KL 下降速度可能不同，
-      刷新次数和时间（`fiz1vsif` 是第 45、69、90 步后）要和结果一起报告。改 κ0.025 配置或只蒸馏配置时要同步改它。
-  - 纯 OPD 的四种估计，每题 1 条（用户 2026-12-16）：`opd.estimator` 加了 `topk`（`opd.topk` = k，只有 `topk` 能设且必须设）：
+  - 纯 OPD 的三种估计，每题 1 条（用户 2026-12-16；k2 版 2026-12-18 删除）：`opd.estimator` 加了 `topk`（`opd.topk` = k，只有 `topk` 能设且必须设）：
     `full` 限制在每个位置老师概率最高的 k 个 token 上，学生和老师都在该集合上重新归一化再算 KL（`rltt_per_loop.topk_renormalized`；
     `reverse` / `forward` 都支持；学生放在集合外的概率不受惩罚，wandb 另记 `opd/full_reverse_kl`、`opd/student_topk_mass`、
     `opd/teacher_topk_mass`）。与 `full` 同一条前向路径和老师模型，依赖模型前向的 `opd_topk`，**`LOOPRL_MODEL_DIR` 要用
-    `prepare_model` 重建**；其他估计不传这个参数，loss 逐位不变（dry-run 的 `opd` 段多一个 `topk: null`）。四份配置
-    `opd_{sampled,k2,topk32_rkl,full_rkl}_n1_loopcd_{1p4b,2p6b}_8gpu.yaml`（每种规模四份）只差 `opd` 段（`estimator`、`topk`）和 wandb 命名，都是
+    `prepare_model` 重建**；其他估计不传这个参数，loss 逐位不变（dry-run 的 `opd` 段多一个 `topk: null`）。三份配置
+    `opd_{sampled,topk32_rkl,full_rkl}_n1_loopcd_{1p4b,2p6b}_8gpu.yaml`（每种规模三份）只差 `opd` 段（`estimator`、`topk`）和 wandb 命名，都是
     纯蒸馏、冻结老师、`seq-mean-token-mean`（`tests/test_opd_estimators.py` 检查）。纯 OPD 不需要组内基线，所以**每题 1 条**：
     `num_generations` 1、`num_prompts_per_batch` / `data.train_batch_size` / `ppo_mini_batch_size` 512（每步 rollout 条数与
-    1.4B 组相同）；`opd_k2_n1` = `opd_k2_loopcd_1p4b_8gpu.yaml` 只改这四个键和 wandb 命名，`opd_full_rkl_n1` 同理对应
+    1.4B 组相同）；`opd_sampled_n1` = `opd_sampled_loopcd_1p4b_8gpu.yaml` 只改这四个键和 wandb 命名，`opd_full_rkl_n1` 同理对应
     `opd_full_rkl_loopcd_1p4b_8gpu.yaml`。批的组成是共享键，所以这组**不登记在 `MATCHED_GROUPS`**，曲线不能和 64 × 8 的
-    run 逐步比较；100 步共 51,200 题，约过 3.5 遍训练集。2.6B 的四份 = 对应的 1.4B 份换模型（48 层）、每步 256 题 × 1
+    run 逐步比较；100 步共 51,200 题，约过 3.5 遍训练集。2.6B 的三份 = 对应的 1.4B 份换模型（48 层）、每步 256 题 × 1
     （= 2.6B 组每步的 256 条；100 步 25,600 题，在 2.6B 的 8,417 条训练集上约 3.0 遍），与两组之间的差别相同；全词表和 top-k 两份每卡持有约 10.6 GB 的
-    float32 老师。每题 1 条时 verl 的 GRPO advantage 是原始分数，loss 不用。改 1.4B 组的共享参数或这两份对应配置时要同步改这八份。
+    float32 老师。每题 1 条时 verl 的 GRPO advantage 是原始分数，loss 不用。改 1.4B 组的共享参数或这两份对应配置时要同步改这六份。
     每份另有刷新锚版本（用户 2026-12-16）：`opd_<估计>_refresh_kl0025_n1_loopcd_1p4b_8gpu.yaml`（κ 0.025）和
     `opd_<估计>_refresh_kl003_n1_loopcd_2p6b_8gpu.yaml`（κ 0.03），= 对应的冻结份加 `teacher: refresh`、`refresh_threshold`、
     `refresh_window: 5`、换 wandb 命名（`tests/test_opd_estimators.py` 检查）；改冻结份时要同步改。D 用各自的估计（见刷新锚一条）；
@@ -286,15 +277,15 @@ betas、weight decay、梯度裁剪、KL 系数、temperature、seed、vLLM 参�
     设了之后老师不再是原文的 LoopCD，**与没设的 run（包括冻结锚 `tpw90n1q`）不能当同一老师比较**，κ 也没有在它上面标定过。
     默认值下 loss 逐位不变，dry-run 的 `opd` 段多一个 `boost_cap: null`。设了时依赖模型前向的 `extrap_boost_cap` /
     `opd_boost_cap`，**`LOOPRL_MODEL_DIR` 要用 `prepare_model` 重建**；旧目录会被引擎拒绝（`engine_utils.require_model_keywords`），
-    不会悄悄退回 LoopCD。两份配置（用户 2026-12-18，都是纯 OPD：没有奖励、没有 β（`kd_coef` 1），loss 是采样 token 上的 k2 项；w = 0.5、上界 1.5，登记在 `MATCHED_GROUPS`，`tests/test_opd_bounded.py` 检查）：
-    `opd_k2_refresh_kl0025_cap15_loopcd_1p4b_8gpu.yaml` = `opd_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml`（run `m0w5gp3f` 的设置）改 `kd_coef: 1`、加 `boost_cap: 1.5`、换 wandb 命名；
-    和 `m0w5gp3f` 相比差 β 和上界两项，结果不同不能只归因于上界（`opd.kd_coef=0.05` 覆盖可以只差上界）；
-    `opd_k2_online_cap15_loopcd_1p4b_8gpu.yaml` = `opd_k2_loopcd_1p4b_8gpu.yaml`（纯 OPD）加 `teacher: online`、`boost_cap: 1.5`、换 wandb 命名（在线老师每步学生就是锚，
-    所以每个采样 token 的 R ≤ log 1.5；上界限制每步的幅度，不限制步数，在线老师仍然没有不动点）。改这两份的基准配置时要同步改它们。
-    另有八份每题 1 条的配置（用户 2026-12-18：四种估计都按有界老师写一份；1.4B，不登记在 `MATCHED_GROUPS`）：
+    不会悄悄退回 LoopCD。两份配置（用户 2026-12-18，都是纯 OPD：没有奖励、没有 β（`kd_coef` 1），采样 token 估计（原为 k2，2026-12-18 改）；w = 0.5、上界 1.5，登记在 `MATCHED_GROUPS`，`tests/test_opd_bounded.py` 检查）：
+    `opd_sampled_refresh_kl0025_cap15_loopcd_1p4b_8gpu.yaml` = 纯 OPD 配置 `opd_sampled_loopcd_1p4b_8gpu.yaml` 加 `teacher: refresh`、`refresh_threshold: 0.025`、`refresh_window: 5`、`boost_cap: 1.5`、换 wandb 命名；
+    和 run `m0w5gp3f`（k2、β 0.05、没有上界）相比差 β 和上界两项，结果不同不能只归因于上界；
+    `opd_sampled_online_cap15_loopcd_1p4b_8gpu.yaml` = `opd_sampled_loopcd_1p4b_8gpu.yaml` 加 `teacher: online`、`boost_cap: 1.5`、换 wandb 命名（在线老师每步学生就是锚，
+    所以每个采样 token 的 A ≤ log 1.5；上界限制每步的幅度，不限制步数，在线老师仍然没有不动点）。改这两份的基准配置时要同步改它们。
+    另有六份每题 1 条的配置（用户 2026-12-18：每种估计都按有界老师写一份；1.4B，不登记在 `MATCHED_GROUPS`）：
     `opd_<估计>_refresh_kl0025_cap15_n1_loopcd_1p4b_8gpu.yaml` = `opd_<估计>_refresh_kl0025_n1_loopcd_1p4b_8gpu.yaml` 只加 `boost_cap: 1.5`、换 wandb 命名；
     `opd_<估计>_online_cap15_n1_loopcd_1p4b_8gpu.yaml` = `opd_<估计>_n1_loopcd_1p4b_8gpu.yaml` 加 `teacher: online`、`boost_cap: 1.5`、换 wandb 命名
-    （估计 = `sampled` / `k2` / `topk32_rkl` / `full_rkl`；`tests/test_opd_bounded.py` 检查，同一种老师的四份只差估计）。改这些基准配置时要同步改它们。
+    （估计 = `sampled` / `topk32_rkl` / `full_rkl`；`tests/test_opd_bounded.py` 检查，同一种老师的三份只差估计）。改这些基准配置时要同步改它们。
     `topk` 下上界加在全词表的老师上，之后才取 top-32 并重新归一化，重新归一化后的倍数可以超过 1.5。没有 2.6B 副本。
     设了 `boost_cap` 时 dry-run 的 `reference_policy` 末尾多一句 `Bounded teacher (opd.boost_cap): no token above 1.5x ...`（不设时文字不变）。
     老师前向每个分块多几遍全词表的求和，耗时和显存没有在 GPU 上测过。测试：`tests/test_opd_bounded.py`。截至 2026-12-18 没有跑过训练。

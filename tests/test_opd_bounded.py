@@ -294,10 +294,10 @@ ENV = {
     "LOOPRL_OUTPUT_DIR": "/out/opd",
     "LOOPRL_ENV_FILE": "/nonexistent/env.local",  # never read a real env.local in tests
 }
-REFRESH_CAP = "opd_k2_refresh_kl0025_cap15_loopcd_1p4b_8gpu.yaml"
-ONLINE_CAP = "opd_k2_online_cap15_loopcd_1p4b_8gpu.yaml"
-REFRESH_BASE = "opd_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml"   # the settings of the run m0w5gp3f
-PURE_OPD = "opd_k2_loopcd_1p4b_8gpu.yaml"                      # no reward, no beta, frozen teacher
+# pure OPD with the sampled-token estimator (the pure-k2 configs were removed, user 2026-12-18)
+REFRESH_CAP = "opd_sampled_refresh_kl0025_cap15_loopcd_1p4b_8gpu.yaml"
+ONLINE_CAP = "opd_sampled_online_cap15_loopcd_1p4b_8gpu.yaml"
+PURE_OPD = "opd_sampled_loopcd_1p4b_8gpu.yaml"                 # no reward, no beta, frozen teacher
 
 
 @pytest.fixture
@@ -313,18 +313,20 @@ def _naming_free(name):
     return cfg
 
 
-def test_refresh_cap_config_is_the_refresh_config_without_beta_and_with_the_bound(env):
-    new, base = _naming_free(REFRESH_CAP), _naming_free(REFRESH_BASE)
+def test_refresh_cap_config_is_pure_opd_with_the_refresh_rule_and_the_bound(env):
+    new, base = _naming_free(REFRESH_CAP), _naming_free(PURE_OPD)
     assert new["opd"].pop("boost_cap") == 1.5 and "boost_cap" not in base["opd"]
-    assert new["opd"].pop("kd_coef") == 1.0 and base["opd"].pop("kd_coef") == 0.05
+    for key, value in {"teacher": "refresh", "refresh_threshold": 0.025,
+                       "refresh_window": 5}.items():
+        assert new["opd"].pop(key) == value, key
     assert new == base
     cfg = rcfg.load_config(str(paths.config_file(REFRESH_CAP)))
     s = rcfg.opd_settings(cfg)
     assert (s.omega, s.boost_cap, s.teacher, s.refresh_threshold, s.refresh_window) == (
         0.5, 1.5, "refresh", 0.025, 5)
-    assert (s.estimator, s.rl_coef, s.kd_coef) == ("k2", 0.0, 1.0)
-    assert s.pure_distillation  # the loss is the sampled-token k2 term itself
-    assert cfg.wandb.run_name == "opd-k2-refresh-kl0.025-cap1.5-loopcd-w0.5-1p4b"
+    assert (s.estimator, s.rl_coef, s.kd_coef) == ("sampled", 0.0, 1.0)
+    assert s.pure_distillation
+    assert cfg.wandb.run_name == "opd-sampled-refresh-kl0.025-cap1.5-loopcd-w0.5-1p4b"
 
 
 def test_online_cap_config_is_the_pure_opd_config_with_the_online_bounded_teacher(env):
@@ -335,10 +337,11 @@ def test_online_cap_config_is_the_pure_opd_config_with_the_online_bounded_teache
     cfg = rcfg.load_config(str(paths.config_file(ONLINE_CAP)))
     s = rcfg.opd_settings(cfg)
     assert s.online_teacher and s.actor_teacher_log_probs and not s.refresh_teacher
-    assert (s.omega, s.boost_cap, s.estimator, s.rl_coef, s.kd_coef) == (0.5, 1.5, "k2", 0.0, 1.0)
+    assert (s.omega, s.boost_cap, s.estimator, s.rl_coef, s.kd_coef) == (
+        0.5, 1.5, "sampled", 0.0, 1.0)
     assert s.pure_distillation
     assert s.teacher_model_kwargs()["extrap_boost_cap"] == 1.5
-    assert cfg.wandb.run_name == "opd-k2-online-cap1.5-loopcd-w0.5-1p4b"
+    assert cfg.wandb.run_name == "opd-sampled-online-cap1.5-loopcd-w0.5-1p4b"
     # the two bounded configs share everything but the teacher's schedule
     refresh = _naming_free(REFRESH_CAP)
     for key in ("teacher", "refresh_threshold", "refresh_window"):
@@ -363,7 +366,7 @@ def test_bounded_configs_dry_run(env, capsys, monkeypatch, name, teacher, policy
     section = resolved["verl_overrides"]["actor_rollout_ref"]["actor"]["opd"]
     assert section["boost_cap"] == 1.5 and section["omega"] == 0.5
     assert section["teacher"] == teacher
-    assert (section["estimator"], section["rl_coef"], section["kd_coef"]) == ("k2", 0.0, 1.0)
+    assert (section["estimator"], section["rl_coef"], section["kd_coef"]) == ("sampled", 0.0, 1.0)
     assert resolved["reference_policy"].startswith(policy)
     assert "no token above 1.5x" in resolved["reference_policy"]
     assert resolved["verl_overrides"]["actor_rollout_ref"]["loss_agg"] == {
@@ -372,9 +375,9 @@ def test_bounded_configs_dry_run(env, capsys, monkeypatch, name, teacher, policy
 
 # ---------- the four estimators, one rollout per prompt, bounded (user 2026-12-18) ----------
 
-N1_STEMS = {"sampled": "opd_sampled", "k2": "opd_k2", "topk": "opd_topk32_rkl",
-            "full": "opd_full_rkl"}
-N1_FORM = {"sampled": "sampled", "k2": "k2", "topk": "topk32-rkl", "full": "full-rkl"}
+# three estimators: pure k2 is the sampled-token estimator at ratio 1 (removed, user 2026-12-18)
+N1_STEMS = {"sampled": "opd_sampled", "topk": "opd_topk32_rkl", "full": "opd_full_rkl"}
+N1_FORM = {"sampled": "sampled", "topk": "topk32-rkl", "full": "full-rkl"}
 
 
 def _n1(estimator, middle):
@@ -435,12 +438,10 @@ def test_n1_bounded_configs_differ_only_in_the_estimator(env, middle):
 
 @pytest.mark.parametrize("estimator,middle,status", [
     ("sampled", "refresh_kl0025_cap15_", "opd teacher (refreshed anchor): "),
-    ("k2", "refresh_kl0025_cap15_", "opd teacher (refreshed anchor): "),
     ("topk", "refresh_kl0025_cap15_",
      "opd teacher (refreshed anchor, KL on the teacher's top-32 tokens, renormalised): "),
     ("full", "refresh_kl0025_cap15_", "opd teacher (refreshed anchor, full vocabulary): "),
     ("sampled", "online_cap15_", "opd teacher (online)"),
-    ("k2", "online_cap15_", "opd teacher (online)"),
     ("topk", "online_cap15_", "opd teacher (online, "),
     ("full", "online_cap15_", "opd teacher (online, full vocabulary)"),
 ])

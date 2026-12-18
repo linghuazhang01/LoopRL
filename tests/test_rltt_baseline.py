@@ -409,12 +409,10 @@ def test_grpo_1p4b_config_matches_2p6b_except_model(env):
                                   "grpo_k2_loopcd_1p4b_8gpu.yaml",
                                   "grpo_k2_online_loopcd_1p4b_8gpu.yaml",
                                   "grpo_k2_loopcd_beta005_1p4b_8gpu.yaml",
-                                  "opd_k2_loopcd_beta005_1p4b_8gpu.yaml",
-                                  "opd_k2_loopcd_1p4b_8gpu.yaml",
-                                  "opd_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml",
-                                  "opd_k2_refresh_w03_kl001_loopcd_1p4b_8gpu.yaml",
-                                  "opd_k2_refresh_kl0025_cap15_loopcd_1p4b_8gpu.yaml",
-                                  "opd_k2_online_cap15_loopcd_1p4b_8gpu.yaml",
+                                  "opd_sampled_loopcd_1p4b_8gpu.yaml",
+                                  "opd_sampled_refresh_w03_kl001_loopcd_1p4b_8gpu.yaml",
+                                  "opd_sampled_refresh_kl0025_cap15_loopcd_1p4b_8gpu.yaml",
+                                  "opd_sampled_online_cap15_loopcd_1p4b_8gpu.yaml",
                                   "grpo_k2_refresh_kl003_loopcd_1p4b_8gpu.yaml",
                                   "grpo_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml",
                                   "grpo_k2_refresh_w03_kl001_loopcd_1p4b_8gpu.yaml",
@@ -428,26 +426,20 @@ def test_grpo_1p4b_config_matches_2p6b_except_model(env):
                                   "grpo_k2_sharpened_2p6b_8gpu.yaml",
                                   # the pure-OPD group, one rollout per prompt (2026-12-16)
                                   "opd_sampled_n1_loopcd_1p4b_8gpu.yaml",
-                                  "opd_k2_n1_loopcd_1p4b_8gpu.yaml",
                                   "opd_topk32_rkl_n1_loopcd_1p4b_8gpu.yaml",
                                   "opd_full_rkl_n1_loopcd_1p4b_8gpu.yaml",
                                   "opd_sampled_n1_loopcd_2p6b_8gpu.yaml",
-                                  "opd_k2_n1_loopcd_2p6b_8gpu.yaml",
                                   "opd_topk32_rkl_n1_loopcd_2p6b_8gpu.yaml",
                                   "opd_full_rkl_n1_loopcd_2p6b_8gpu.yaml",
                                   # ... with the bounded teacher (2026-12-18)
                                   "opd_sampled_refresh_kl0025_cap15_n1_loopcd_1p4b_8gpu.yaml",
-                                  "opd_k2_refresh_kl0025_cap15_n1_loopcd_1p4b_8gpu.yaml",
                                   "opd_topk32_rkl_refresh_kl0025_cap15_n1_loopcd_1p4b_8gpu.yaml",
                                   "opd_full_rkl_refresh_kl0025_cap15_n1_loopcd_1p4b_8gpu.yaml",
                                   "opd_sampled_online_cap15_n1_loopcd_1p4b_8gpu.yaml",
-                                  "opd_k2_online_cap15_n1_loopcd_1p4b_8gpu.yaml",
                                   "opd_topk32_rkl_online_cap15_n1_loopcd_1p4b_8gpu.yaml",
                                   "opd_full_rkl_online_cap15_n1_loopcd_1p4b_8gpu.yaml",
                                   "opd_sampled_refresh_kl0025_n1_loopcd_1p4b_8gpu.yaml",
                                   "opd_sampled_refresh_kl003_n1_loopcd_2p6b_8gpu.yaml",
-                                  "opd_k2_refresh_kl0025_n1_loopcd_1p4b_8gpu.yaml",
-                                  "opd_k2_refresh_kl003_n1_loopcd_2p6b_8gpu.yaml",
                                   "opd_topk32_rkl_refresh_kl0025_n1_loopcd_1p4b_8gpu.yaml",
                                   "opd_topk32_rkl_refresh_kl003_n1_loopcd_2p6b_8gpu.yaml",
                                   "opd_full_rkl_refresh_kl0025_n1_loopcd_1p4b_8gpu.yaml",
@@ -491,25 +483,23 @@ MATCHED_GROUPS = {
              "grpo_k2_online": "grpo_k2_online_loopcd_1p4b_8gpu.yaml",
              # the merged paper (user 2026-12-02): GRPO + k2, beta = 0.05, w = 0.5
              "grpo_k2_beta005": "grpo_k2_loopcd_beta005_1p4b_8gpu.yaml",  # frozen anchor (tpw90n1q)
-             # ... without the GRPO term (user 2026-12-07: ablation of the reward term)
-             "opd_k2_beta005": "opd_k2_loopcd_beta005_1p4b_8gpu.yaml",
-             # ... and without beta: the pure OPD loss, kd_coef 1 (user 2026-12-15)
-             "opd_k2": "opd_k2_loopcd_1p4b_8gpu.yaml",
+             # pure OPD (no reward, kd_coef 1) with the sampled-token estimator; the pure-k2
+             # configs were removed as duplicates of it (user 2026-12-18)
+             "opd_sampled": "opd_sampled_loopcd_1p4b_8gpu.yaml",
              # refreshed anchor (main): fixed KL 0.03 | 0.7 x the first 5 steps' KL
              "grpo_k2_refresh_kl003": "grpo_k2_refresh_kl003_loopcd_1p4b_8gpu.yaml",
              # ... with KL 0.025 (user 2026-12-06): fewer refreshes, no cap; 1.4B only
              "grpo_k2_refresh_kl0025": "grpo_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml",
              # ... with a smaller extrapolation (user 2026-12-18): w 0.3, KL 0.01
              "grpo_k2_refresh_w03_kl001": "grpo_k2_refresh_w03_kl001_loopcd_1p4b_8gpu.yaml",
-             # ... pure OPD (no reward, kd_coef 1) with the same w and KL (user 2026-12-18)
-             "opd_k2_refresh_w03_kl001": "opd_k2_refresh_w03_kl001_loopcd_1p4b_8gpu.yaml",
-             # ... without the GRPO term (user 2026-12-09: the reward ablation of the refreshed
-             # anchor; same refresh rule, the refresh steps can differ)
-             "opd_k2_refresh_kl0025": "opd_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml",
-             # the bounded teacher, opd.boost_cap 1.5 (user 2026-12-18): no token above 1.5x the
-             # anchor's last loop; refreshed anchor (the settings of m0w5gp3f) and online teacher
-             "opd_k2_refresh_kl0025_cap15": "opd_k2_refresh_kl0025_cap15_loopcd_1p4b_8gpu.yaml",
-             "opd_k2_online_cap15": "opd_k2_online_cap15_loopcd_1p4b_8gpu.yaml",
+             # ... pure OPD (sampled, no reward) with the same w and KL (user 2026-12-18)
+             "opd_sampled_refresh_w03_kl001":
+                 "opd_sampled_refresh_w03_kl001_loopcd_1p4b_8gpu.yaml",
+             # pure OPD with the bounded teacher, opd.boost_cap 1.5 (user 2026-12-18): no token
+             # above 1.5x the anchor's last loop; refreshed anchor (kappa 0.025) and online teacher
+             "opd_sampled_refresh_kl0025_cap15":
+                 "opd_sampled_refresh_kl0025_cap15_loopcd_1p4b_8gpu.yaml",
+             "opd_sampled_online_cap15": "opd_sampled_online_cap15_loopcd_1p4b_8gpu.yaml",
              "grpo_k2_refresh_init07": "grpo_k2_refresh_init07_loopcd_1p4b_8gpu.yaml",
              "grpo_k2_sharpened": "grpo_k2_sharpened_1p4b_8gpu.yaml",  # frozen sharpened teacher
              "grpo_k2_w0": "grpo_k2_w0_1p4b_8gpu.yaml",  # frozen w = 0: the base last loop

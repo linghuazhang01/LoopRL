@@ -48,15 +48,13 @@ GRPO_K2_CONFIGS = ("grpo_k2_loopcd_1p4b_8gpu.yaml", "grpo_k2_online_loopcd_1p4b_
                    "grpo_k2_refresh_kl003_loopcd_2p6b_8gpu.yaml",
                    "grpo_k2_refresh_init07_loopcd_2p6b_8gpu.yaml",
                    "grpo_k2_sharpened_2p6b_8gpu.yaml")
-# the frozen-anchor config without the GRPO term (opd.rl_coef 0, user 2026-12-07) and the
-# refreshed-anchor (kappa 0.025) one (user 2026-12-09): the same aggregation as their GRPO + k2
-# base configs
-OPD_K2_CONFIGS = ("opd_k2_loopcd_beta005_1p4b_8gpu.yaml", "opd_k2_loopcd_1p4b_8gpu.yaml",
-                  "opd_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml",
-                  "opd_k2_refresh_w03_kl001_loopcd_1p4b_8gpu.yaml",
+# pure OPD with the sampled-token estimator at 64 x 8 (no reward): the same aggregation as the
+# GRPO + k2 configs (the pure-k2 configs were removed as duplicates, user 2026-12-18)
+OPD_PURE_CONFIGS = ("opd_sampled_loopcd_1p4b_8gpu.yaml",  # pure OPD, sampled (user 2026-12-18)
+                  "opd_sampled_refresh_w03_kl001_loopcd_1p4b_8gpu.yaml",
                   # the bounded teacher (opd.boost_cap 1.5, user 2026-12-18): refreshed and online
-                  "opd_k2_refresh_kl0025_cap15_loopcd_1p4b_8gpu.yaml",
-                  "opd_k2_online_cap15_loopcd_1p4b_8gpu.yaml")
+                  "opd_sampled_refresh_kl0025_cap15_loopcd_1p4b_8gpu.yaml",
+                  "opd_sampled_online_cap15_loopcd_1p4b_8gpu.yaml")
 DRGRPO = LossAggSettings(mode="drgrpo", norm_len=16384)
 SEQ = LossAggSettings(mode="seq-mean-token-mean")
 
@@ -325,7 +323,7 @@ def test_rltt_loss_terms_use_the_vendor_scale():
 # ---------- configs ----------
 
 @pytest.mark.parametrize("name", GRPO_CONFIGS + EXTRAP_CONFIGS + GRPO_K2_CONFIGS + OPD_FULL_CONFIGS
-                         + OPD_K2_CONFIGS)
+                         + OPD_PURE_CONFIGS)
 def test_grpo_configs_use_the_per_response_mean(env, name):
     cfg = rcfg.load_config(str(paths.config_file(name)))
     assert rcfg.loss_agg_settings(cfg) == SEQ
