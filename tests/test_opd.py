@@ -1236,6 +1236,42 @@ def test_refresh_kl0025_config_is_the_kl003_config_with_threshold_0_025(env):
     assert new == old
 
 
+REFRESH_W03 = "grpo_k2_refresh_w03_kl001_loopcd_1p4b_8gpu.yaml"
+
+
+def test_refresh_w03_config_is_the_kl0025_config_with_w_0_3_and_threshold_0_01(env):
+    # user 2026-12-18: a smaller extrapolation on the refreshed anchor; kappa scaled with about
+    # w^2 (the KL at the start of a phase); everything else is the kappa = 0.025 config
+    new, base = _naming_free(REFRESH_W03), _naming_free(REFRESH_KL0025)
+    assert new["opd"].pop("omega") == 0.3 and base["opd"].pop("omega") == 0.5
+    assert new["opd"].pop("refresh_threshold") == 0.01
+    assert base["opd"].pop("refresh_threshold") == 0.025
+    assert new == base
+    cfg = rcfg.load_config(str(paths.config_file(REFRESH_W03)))
+    s = rcfg.opd_settings(cfg)
+    assert s == opd.OPDSettings(**{**BETA005_SECTION, **FAMILY[REFRESH_KL0025], "omega": 0.3,
+                                   "refresh_threshold": 0.01})
+    assert s.refresh_teacher and s.boost_cap is None  # the LoopCD form, no bound
+    assert cfg.wandb.run_name == "grpo-k2-refresh-kl0.01-loopcd-w0.3-beta0.05-1p4b"
+
+
+def test_refresh_w03_dry_run(env, capsys, monkeypatch):
+    from rltt_baseline import launch
+
+    _clean_launch_env(monkeypatch)
+    assert launch.main(["--config", str(paths.config_file(REFRESH_W03)), "--dry-run"]) == 0
+    resolved = json.loads(capsys.readouterr().out)
+    ar = resolved["verl_overrides"]["actor_rollout_ref"]
+    assert ar["actor"]["opd"] == {**BETA005_SECTION, "teacher": "frozen", **EXTRA_DEFAULTS,
+                                  **FAMILY[REFRESH_KL0025], "omega": 0.3,
+                                  "refresh_threshold": 0.01}
+    assert ar["loss_agg"] == {"mode": "seq-mean-token-mean", "norm_len": None}
+    assert "engine_kwargs" not in ar["rollout"]  # ordinary last-loop rollout
+    assert resolved["reference_policy"].startswith("opd teacher (refreshed anchor): ")
+    assert resolved["config"]["wandb"]["run_name"] == (
+        "grpo-k2-refresh-kl0.01-loopcd-w0.3-beta0.05-1p4b")
+
+
 @pytest.mark.parametrize("stem", ["grpo_k2_loopcd_beta005", "grpo_k2_refresh_kl003_loopcd",
                                   "grpo_k2_refresh_init07_loopcd", "grpo_k2_sharpened"])
 def test_family_2p6b_configs_differ_only_in_model_and_batch(env, stem):

@@ -546,6 +546,7 @@ def test_other_configs_have_plc_off(env):
                  "opd_full_rkl_online_cap15_n1_loopcd_1p4b_8gpu.yaml",
                  "grpo_k2_refresh_kl003_loopcd_1p4b_8gpu.yaml",
                  "grpo_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml",
+                 "grpo_k2_refresh_w03_kl001_loopcd_1p4b_8gpu.yaml",
                  "grpo_k2_refresh_init07_loopcd_1p4b_8gpu.yaml",
                  "grpo_k2_sharpened_1p4b_8gpu.yaml",
                  "grpo_k2_w0_1p4b_8gpu.yaml",

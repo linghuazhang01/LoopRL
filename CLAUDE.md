@@ -57,6 +57,7 @@ launcher 会强制检查 `AGENTS.md` 的规则 1、2、4（训练文件 SHA256 �
 | 1.4B / 2.6B：合并论文主方法，刷新锚，固定阈值（同上，`teacher: refresh`，最近 5 步平均 KL < 0.03） | — | — | `grpo_k2_refresh_kl003_loopcd_1p4b_8gpu.yaml` / `grpo_k2_refresh_kl003_loopcd_2p6b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B / 2.6B：合并论文主方法，刷新锚，相对阈值（同上，最近 5 步平均 KL < 0.7 × 前 5 步平均） | — | — | `grpo_k2_refresh_init07_loopcd_1p4b_8gpu.yaml` / `grpo_k2_refresh_init07_loopcd_2p6b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B：刷新锚，固定阈值 0.025（同上，最近 5 步平均 KL < 0.025；用户 2026-12-06：阈值调低、刷新自然变少，不设刷新上限） | — | — | `grpo_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
+| 1.4B：刷新锚，外推减小（κ = 0.025 的配置改 `opd.omega` 0.3、`refresh_threshold` 0.01；用户 2026-12-18，见下） | — | — | `grpo_k2_refresh_w03_kl001_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B：只蒸馏 + 刷新锚（κ = 0.025 的配置去掉 GRPO 项，`opd.rl_coef` 0；用户 2026-12-09：刷新锚下奖励项的消融） | — | — | `opd_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B：纯 OPD + 刷新锚 + 有界老师（κ = 0.025 的只蒸馏配置改 `opd.kd_coef` 1、加 `opd.boost_cap` 1.5：老师对任何 token 不超过锚第 4 轮概率的 1.5 倍；用户 2026-12-18） | — | — | `opd_k2_refresh_kl0025_cap15_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B：纯 OPD + 在线老师 + 有界老师（纯 OPD 配置改 `teacher: online`、加 `opd.boost_cap` 1.5；用户 2026-12-18） | — | — | `opd_k2_online_cap15_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
@@ -235,6 +236,12 @@ betas、weight decay、梯度裁剪、KL 系数、temperature、seed、vLLM 参�
       β = 0.05 的只蒸馏 run，两者分开报告。走 `pure_distillation` 分支，wandb 的 `loss/kd` 是 k2 项本身、`loss/pg` 为 0。
       刷新阈值按 k1 计，不受 β 影响；刷新锚的纯 OPD 用 `opd_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml` 加
       `opd.kd_coef=1.0` 覆盖。改只蒸馏配置时要同步改它。
+    - `opd.omega: 0.3` + 刷新锚 κ = 0.01（`grpo_k2_refresh_w03_kl001_loopcd_1p4b_8gpu.yaml`，用户 2026-12-18）：= κ0.025 配置
+      （run `fiz1vsif` 的设置）改 `omega: 0.3`、`refresh_threshold: 0.01`、换 wandb 命名（`tests/test_opd.py` 检查），老师仍是 LoopCD
+      形式（没有 `boost_cap`）。目的：每阶段外推更小，减缓刷新连乘带来的熵下降。κ 是估计：阶段起点的 KL ≈ (w²/2)·Var_a(log P⁽⁴⁾ − log P⁽¹⁾)，
+      w = 0.5 时第 1–5 步 k1 均值 0.0436、0.025 是它的 57%；w = 0.3 时起点约 0.016–0.019，0.01 约是 53–64%。没有在 w = 0.3 上标定；
+      冻结下限若不随 w² 缩小，这个 run 可能一次都不刷新（等于 w = 0.3 的冻结锚），刷新步要和结果一起报告。老师与 w = 0.5 的 run 不同，
+      比较看 benchmark。改 κ0.025 配置时要同步改它。
     - `opd.rl_coef: 0.0` + 刷新锚（`opd_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml`，用户 2026-12-09：刷新锚下奖励项的消融）：
       = `grpo_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml` 改 `rl_coef: 0`、换 wandb 命名；也 = 上面的只蒸馏配置加
       `teacher: refresh`、`refresh_threshold: 0.025`、`refresh_window: 5`（`tests/test_opd.py` 两边都检查）。和冻结的那一对合起来
