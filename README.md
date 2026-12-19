@@ -958,6 +958,9 @@ run `tpw90n1q`（commit 8d700bc，`grpo_k2_loopcd_1p4b_8gpu.yaml` + `opd.kd_coef
 | Ours，刷新锚，固定阈值 0.025（用户 2026-12-06） | `grpo_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml` | — | `teacher: refresh`、`refresh_threshold: 0.025`、`refresh_window: 5` |
 | Ours，刷新锚，外推减小：w = 0.3、固定阈值 0.01（用户 2026-12-18；κ 按阶段起点 KL ∝ w² 估计） | `grpo_k2_refresh_w03_kl001_loopcd_1p4b_8gpu.yaml` | — | `omega: 0.3`、`teacher: refresh`、`refresh_threshold: 0.01`、`refresh_window: 5` |
 | 纯 OPD（sampled）+ 刷新锚，w = 0.3、固定阈值 0.01（用户 2026-12-18） | `opd_sampled_refresh_w03_kl001_loopcd_1p4b_8gpu.yaml` | — | 纯 OPD 加 `omega: 0.3`、`teacher: refresh`、`refresh_threshold: 0.01`、`refresh_window: 5` |
+| 纯 OPD（sampled）+ 刷新锚，w 按熵比值缩小（w₀ = 0.3）、阈值 0.3 × 阶段起点 KL（用户 2026-12-20） | `opd_sampled_refresh_entw03_ratio03_loopcd_1p4b_8gpu.yaml` | — | 上一行把 `refresh_threshold: 0.01` 换成 `refresh_phase_ratio: 0.3`，加 `omega_entropy_scaled: true` |
+| 纯 OPD（top-32 反向 KL）+ 刷新锚，同上（w₀ = 0.3、c = 0.3；阈值用 top-32 的 KL；用户 2026-12-20） | `opd_topk32_rkl_refresh_entw03_ratio03_loopcd_1p4b_8gpu.yaml` | — | 上一行改 `estimator: topk`、`topk: 32` |
+| 上面两份改成每步 32 题 × 8 条（用户 2026-12-20，先验证机制；**不在对照组里**） | `opd_sampled_refresh_entw03_ratio03_32x8_loopcd_1p4b_8gpu.yaml` / `opd_topk32_rkl_refresh_entw03_ratio03_32x8_loopcd_1p4b_8gpu.yaml` | — | 只改 `num_prompts_per_batch`、`data.train_batch_size`、`ppo_mini_batch_size` 为 32 |
 | 冻结变尖老师 | `grpo_k2_sharpened_1p4b_8gpu.yaml` | `grpo_k2_sharpened_2p6b_8gpu.yaml` | `sharpen_only: true` |
 | 冻结 w = 0 | `grpo_k2_w0_1p4b_8gpu.yaml` | — | `omega: 0.0` |
 | GRPO + clip-higher | `grpo_cliphigher_1p4b_8gpu.yaml` | — | `clip_ratio_high: 0.28`（GRPO 配置） |
@@ -972,6 +975,33 @@ run `tpw90n1q`（commit 8d700bc，`grpo_k2_loopcd_1p4b_8gpu.yaml` + `opd.kd_coef
   0.7 × 前 5 步 D 的平均（1.4B 上 0.0304）。依据：在线锚的 KL（当前模型到自己的 LoopCD 分布，也就是每次刷新后的
   起点）约 0.042，冻结锚 `tpw90n1q` 的平台约 0.021，0.03 在两者之间；两种阈值在 `tpw90n1q` 上都在第 27 步后首次
   触发。见 `plan/method_story_refresh.md` 4.3。
+- **阶段相对阈值与按熵缩小的 w**（用户 2026-12-19，`opd.refresh_phase_ratio`、`opd.omega_entropy_scaled`）：
+  - `refresh_phase_ratio: c`（第三种给阈值的方式，三选一）：每个阶段的 κ = c × 该阶段第一步的 D。阶段第一步时锚就是采样这一步的模型
+    （阶段 0 是初始模型，之后是刷新时拷过去的权重），所以这一步的 k1 是 KL(锚 ‖ 老师) 的估计，即这个阶段要走的距离；
+    规则是“学生走完其中的 1 − c 就刷新”。阈值随 w 自动缩放（起点 KL 约 ∝ w²），不用再按 w 标定 κ。
+  - `omega_entropy_scaled: true`（只能配 `refresh_phase_ratio`）：阶段 0 用 w₀ = `opd.omega`，每次刷新后的阶段用
+    w_m = w₀ · min(1, H_m / H₀)。H 是 rollout 上最后一轮熵的 token 均值（`compute_log_prob` 那次前向的 `entropys`）；
+    H₀ 取第 1–5 步的平均，H_m 取触发刷新的那 5 步的平均（单步的熵在题目之间波动约 ±7%，所以不用单步值）。
+    driver 在锚移动之后立刻把 w_m 发给每个 actor rank（`set_opd_omega`：改 worker 的 `looprl_settings["opd"]["omega"]`，
+    老师引擎每次前向都从它读 w）。
+  - 它保证什么：w 随熵单调缩小，不会超过 w₀。它**不**保证每次刷新的熵降恒定（一阶近似下熵降 ≈ w₀·C_m/H₀，C 是 log P⁽⁴⁾ 与
+    log P⁽⁴⁾ − log P⁽¹⁾ 的协方差，锚变尖时先升后降），也没有熵的正下界。坏 token 抬高该位置的熵时平均熵不降，w 也不降，
+    这种情况只能靠 `opd.boost_cap`（这份配置没有设）。推导和玩具数值见 `experiment_method/merged-loop-rl/discussion/adaptive-w-refresh-2026-12-19/theory.md`（未跟踪）。
+  - 两份配置（用户 2026-12-20，都是 w₀ = 0.3、c = 0.3、64 题 × 8、纯蒸馏，登记在 `MATCHED_GROUPS`）：`opd_sampled_refresh_entw03_ratio03_loopcd_1p4b_8gpu.yaml`（采样 token，D 是 k1）和
+    `opd_topk32_rkl_refresh_entw03_ratio03_loopcd_1p4b_8gpu.yaml`（top-32 重新归一化的反向 KL，D 是 loss 自己的 top-32 KL，`opd_refresh/kl_topk`；熵 H 仍是最后一轮的全词表熵）。
+    c = 0.3 即“学生走完阶段起点距离的 70% 才刷新”。100 步内能不能走到没有把握：run `de281692`（采样 token、固定 w 0.3）在它自己的规则刷新前，5 步平均只降到起点 k1 的 0.57–0.62，单步最低 0.44；冻结锚 run `tpw90n1q`（w 0.5、100 步、不刷新）的 5 步平均停在第 1 步的 0.50。D 若停在 0.3 × 起点之上，阶段 0 就不结束，这个 run 等于 w 0.3 的冻结锚（w 也不会变）。top-32 的 KL 在 w = 0.3 下没有 run 记录过，阶段长度未知；
+    阈值是相对的，所以它的量级不用标定。top-k 那份每卡持有不分片的老师（约 5.6 GB），每次刷新从锚目录重新加载，
+    `LOOPRL_MODEL_DIR` 要用 `prepare_model` 重建（`opd_topk`）。刷新步和每个阶段的 w 要和结果一起报告。
+  - 32 × 8 版本（用户 2026-12-20，先验证机制）：`opd_sampled_refresh_entw03_ratio03_32x8_loopcd_1p4b_8gpu.yaml` 和 `opd_topk32_rkl_refresh_entw03_ratio03_32x8_loopcd_1p4b_8gpu.yaml` = 上面两份只把每步题数 64 改成 32（`num_prompts_per_batch`、
+    `data.train_batch_size`、`ppo_mini_batch_size`，仍是每步一次更新）、换 wandb 命名（`tests/test_opd_entropy_refresh.py` 检查）。批大小是共享键，
+    所以**不登记在 `MATCHED_GROUPS`**，曲线不能和 64 × 8 的 run 逐步比较；每步 256 条，100 步共 3,200 题。token 少一半，单步 D 的噪声约大 √2 倍，
+    阈值是 0.3 × 阶段第一步这一步的 D。改 64 × 8 那两份时要同步改它们。
+  - wandb 多出 `opd_refresh/omega`（当前阶段的 w；调度刷新的那一步已经是下一阶段的值）、`entropy`、`entropy_initial`、
+    `entropy_ratio`、`phase_start_kl`；state.json 多出每步的熵和每次刷新的 `omega`、`entropy_ratio`。只有用了这两个键才多出，
+    其他规则的 state.json 和指标不变。续训重放规则后恢复锚和它的 w；换了规则或 w₀ 就拒绝续训。
+  - `advantage_audit` 的 npz 里 `omega` 写的是配置里的 w₀，不是当前阶段的 w（看 `opd_refresh/omega` 或 state.json）。
+  - CPU 测试：`tests/test_opd_entropy_refresh.py`（规则、w、状态、续训、trainer 钩子、配置）。`set_opd_omega` 和换 w 之后的老师前向
+    只能在训练环境验证。四种估计都走同一条路径，`sampled` 和 `topk` 各有一份配置。
 - **记录**：`<output>/opd_refresh/state.json`（规则、每步的 D、每次刷新的步数、窗口均值、阈值、锚目录、同步耗时）；
   wandb 的 `opd_refresh/kl_k1`、`window_mean`、`window_fill`、`threshold`、`initial`、`phase`、`refreshes`、
   `refreshed`、`scheduled`。

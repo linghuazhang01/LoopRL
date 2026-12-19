@@ -33,7 +33,8 @@ SAMPLED_SECTION = {"enabled": True, "omega": 0.5, "ref_loop": 1, "estimator": "s
 # section
 EXTRA_DEFAULTS = {"refresh_threshold": None, "refresh_ratio": None, "refresh_window": 5,
                   "sharpen_only": False, "student_loop": None, "topk": None,
-                  "boost_cap": None}
+                  "boost_cap": None, "refresh_phase_ratio": None,
+                  "omega_entropy_scaled": False}
 COEF_DEFAULTS = {"rl_coef": 0.0, "kd_coef": 1.0, "teacher": "frozen", **EXTRA_DEFAULTS}
 
 

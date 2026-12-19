@@ -38,8 +38,18 @@ a threshold kappa, the actor's current weights are written to a model directory 
 the next step and the teacher engine is rebuilt from it (anchor <- theta), so the teacher becomes
 the current model's LoopCD distribution, frozen until the next refresh. kappa is fixed for the run:
 ``refresh_threshold`` (an absolute KL, e.g. 0.03) or ``refresh_ratio`` c (kappa = c * the mean D of
-the run's first W steps); exactly one of the two is set. Every phase uses the same w (no cap on the
-accumulated extrapolation, user decision). ``sampled`` / ``k2`` rebuild the CPU-offloaded teacher
+the run's first W steps); or it is set per phase, ``refresh_phase_ratio`` c (user 2026-12-19): kappa
+of a phase = c * D at the phase's first step, where the anchor is the model that sampled the step,
+so the anchor moves once the student has closed 1 - c of the distance the phase started from.
+Exactly one of the three is set. Every phase uses the same w (no cap on the accumulated
+extrapolation, user decision), unless ``omega_entropy_scaled: true`` (user 2026-12-19, needs
+``refresh_phase_ratio``): phase 0 uses w_0 = ``omega`` and the phase after a refresh uses
+w_m = w_0 * min(1, H_m / H_0), H the W-step mean of the last loop's entropy on the rollouts (H_0:
+steps 1 .. W; H_m: the W steps that triggered the refresh). The first-order entropy drop a teacher
+of strength w imposes is w * C / H with C the covariance of log P^(4) and log P^(4) - log P^(r), so
+this rule keeps it at w_0 * C_m / H_0: it shrinks w with the entropy but does not hold the drop per
+refresh constant (``experiment_method/merged-loop-rl/discussion/adaptive-w-refresh-2026-12-19``,
+not tracked). ``sampled`` / ``k2`` rebuild the CPU-offloaded teacher
 engine; ``full`` / ``topk`` reload every rank's unsharded teacher copy from the anchor directory.
 Design and the calibration (on k1): ``plan/method_story_refresh.md`` 4.3.
 
@@ -165,11 +175,16 @@ class OPDSettings:
     kd_coef: float = 1.0  # beta: weight of the divergence term
     teacher: str = "frozen"  # frozen initial model | online: the current model (stop-gradient)
     #                          | refresh: anchor <- current model when the KL to it stalls
-    # teacher: refresh only, exactly one of the two thresholds: refresh when the mean KL k1 of the
-    # latest refresh_window steps < refresh_threshold, or < refresh_ratio x the first window's mean
+    # teacher: refresh only, exactly one of the three thresholds: refresh when the mean KL k1 of
+    # the latest refresh_window steps < refresh_threshold, or < refresh_ratio x the first window's
+    # mean, or < refresh_phase_ratio x the KL at the phase's first step
     refresh_threshold: Optional[float] = None  # kappa: a fixed KL
     refresh_ratio: Optional[float] = None      # c: kappa = c * mean D of steps 1 .. W
+    refresh_phase_ratio: Optional[float] = None  # c: kappa of a phase = c * D at its first step
     refresh_window: int = 5                    # W: steps in the mean compared with kappa
+    # teacher: refresh with refresh_phase_ratio only: w of the phase after a refresh =
+    # omega * min(1, H_m / H_0), the last loop's entropy now over its value in steps 1 .. W
+    omega_entropy_scaled: bool = False
     sharpen_only: bool = False  # teacher log_softmax((1 + w) log P^(4)_a): no reference-loop term
     # LoopOPD / D-LoopOPD: the student (and the loop vLLM samples from) is this intermediate loop
     # (1-based, < the model's loops) instead of the last loop; None = the last loop
@@ -187,14 +202,14 @@ class OPDSettings:
         if unknown:
             raise KeyError(f"unknown opd keys {sorted(unknown)}; allowed {sorted(names)}")
         merged = {**asdict(cls()), **values}
-        for name in ("enabled", "sharpen_only"):
+        for name in ("enabled", "sharpen_only", "omega_entropy_scaled"):
             if not isinstance(merged[name], bool):
                 raise TypeError(f"opd.{name} must be a bool, got {merged[name]!r}")
         for name in ("estimator", "divergence", "teacher"):
             if not isinstance(merged[name], str):
                 raise TypeError(f"opd.{name} must be a string, got {merged[name]!r}")
         for name in ("omega", "rl_coef", "kd_coef", "refresh_threshold", "refresh_ratio",
-                     "boost_cap"):
+                     "refresh_phase_ratio", "boost_cap"):
             value = merged[name]
             if value is None and (name.startswith("refresh_") or name == "boost_cap"):
                 continue
@@ -264,12 +279,19 @@ class OPDSettings:
                                  "opd.kd_coef 1): the GRPO term is defined on the last loop")
         if self.refresh_window < 1:
             raise ValueError(f"opd.refresh_window must be >= 1, got {self.refresh_window!r}")
-        given = [n for n in ("refresh_threshold", "refresh_ratio") if getattr(self, n) is not None]
+        given = [n for n in ("refresh_threshold", "refresh_ratio", "refresh_phase_ratio")
+                 if getattr(self, n) is not None]
         if self.refresh_teacher:
             if len(given) != 1:
                 raise ValueError("opd.teacher=refresh needs exactly one of opd.refresh_threshold "
-                                 "(a fixed KL, e.g. 0.03) and opd.refresh_ratio (x the mean KL of "
-                                 f"the first opd.refresh_window steps, e.g. 0.7); got {given}")
+                                 "(a fixed KL, e.g. 0.03), opd.refresh_ratio (x the mean KL of "
+                                 "the first opd.refresh_window steps, e.g. 0.7) and "
+                                 "opd.refresh_phase_ratio (x the KL at the phase's first step, "
+                                 f"e.g. 0.5); got {given}")
+            if self.omega_entropy_scaled and self.refresh_phase_ratio is None:
+                raise ValueError("opd.omega_entropy_scaled needs opd.refresh_phase_ratio: the "
+                                 "phase's starting KL shrinks with w, a fixed KL threshold "
+                                 f"({given[0]}) does not")
             try:
                 self.refresh_rule()
             except ValueError as err:
@@ -277,7 +299,8 @@ class OPDSettings:
             if self.omega == 0:
                 raise ValueError("opd.teacher=refresh with opd.omega=0: after a refresh the "
                                  "teacher is the student itself")
-        elif given:
+        elif given or self.omega_entropy_scaled:
+            given = given + ["omega_entropy_scaled"] * self.omega_entropy_scaled
             raise ValueError(f"{', '.join('opd.' + n for n in given)} only apply to "
                              f"opd.teacher=refresh (teacher is {self.teacher!r})")
         if self.sharpen_only:
@@ -315,7 +338,8 @@ class OPDSettings:
         """The ``looprl_method.refresh.RefreshRule`` of ``teacher: refresh``."""
         from looprl_method.refresh import RefreshRule
         return RefreshRule(window=self.refresh_window, threshold=self.refresh_threshold,
-                           ratio=self.refresh_ratio)
+                           ratio=self.refresh_ratio, phase_ratio=self.refresh_phase_ratio,
+                           omega=self.omega if self.omega_entropy_scaled else None)
 
     @property
     def refresh_statistic(self) -> str:

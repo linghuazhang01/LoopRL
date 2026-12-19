@@ -52,6 +52,8 @@ GRPO_K2_CONFIGS = ("grpo_k2_loopcd_1p4b_8gpu.yaml", "grpo_k2_online_loopcd_1p4b_
 # GRPO + k2 configs (the pure-k2 configs were removed as duplicates, user 2026-12-18)
 OPD_PURE_CONFIGS = ("opd_sampled_loopcd_1p4b_8gpu.yaml",  # pure OPD, sampled (user 2026-12-18)
                   "opd_sampled_refresh_w03_kl001_loopcd_1p4b_8gpu.yaml",
+                  # w scaled by the entropy, threshold relative to the phase start (2026-12-20)
+                  "opd_sampled_refresh_entw03_ratio03_loopcd_1p4b_8gpu.yaml",
                   # the bounded teacher (opd.boost_cap 1.5, user 2026-12-18): refreshed and online
                   "opd_sampled_refresh_kl0025_cap15_loopcd_1p4b_8gpu.yaml",
                   "opd_sampled_online_cap15_loopcd_1p4b_8gpu.yaml")

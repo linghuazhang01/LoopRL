@@ -162,6 +162,23 @@ class LoopRLActorRolloutRefWorker(ActorRolloutRefWorker):
             self._replace_opd_teacher(path)
         return path
 
+    @register(dispatch_mode=Dispatch.ONE_TO_ALL)
+    def set_opd_omega(self, omega):
+        """opd.omega_entropy_scaled: every rank's teacher uses extrapolation strength ``omega``
+        from now on (the driver calls it after a refresh, ``looprl_method.refresh``).
+
+        The actor engine, the teacher engine and the loss read ``opd.omega`` from this one
+        settings dict at every forward (``OuroFSDPEngine``), so replacing the value is enough; a
+        teacher engine rebuilt later is given the same dict.
+        """
+        if self.looprl_settings.get("method") != "opd":
+            raise RuntimeError("only an OPD run has a teacher strength to set")
+        omega = float(omega)
+        if not 0 < omega < float("inf"):
+            raise ValueError(f"the teacher's w must be a finite number > 0, got {omega!r}")
+        self.looprl_settings["opd"]["omega"] = omega
+        return omega
+
     @register(dispatch_mode=make_nd_compute_dataproto_dispatch_fn(mesh_name="actor"))
     def compute_log_prob(self, data):
         # Old-policy evaluation must not call a loss which needs old-policy fields.

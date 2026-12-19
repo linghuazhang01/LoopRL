@@ -39,7 +39,23 @@ down as the extrapolation accumulates (a sharper anchor starts its phase at a la
 first window of a phase is already below kappa, the anchor moves every W steps; the driver logs a
 warning. Every phase uses the same w (no cap, user decision).
 
-The state (every step's D, the refresh events and their anchor directories) is written to
+Entropy-scaled w with a per-phase threshold (user 2026-12-19; ``refresh_phase_ratio`` c and
+``omega_entropy_scaled``):
+
+- kappa of a phase = c * D at the phase's first step. At that step the anchor is the model that
+  sampled the step (phase 0: the initial model; later: the weights the refresh copied), so D there
+  is the k1 estimate of KL(anchor || teacher), the distance the phase starts from. The rule is then
+  "refresh once the student has closed 1 - c of that distance" and it scales with w by itself (the
+  starting distance is about w^2 / 2 times the variance of the loop contrast).
+- with ``omega_entropy_scaled`` the phase after a refresh uses w_m = w_0 * min(1, H_m / H_0): H_t
+  is the token mean of the last loop's entropy on step t's rollouts (the ``compute_log_prob``
+  pass), H_0 its mean over steps 1 .. W and H_m its mean over the W steps that triggered the
+  refresh. Phase 0 uses w_0 = ``opd.omega``. The driver sends w_m to every actor rank
+  (``set_opd_omega``) right after the anchor moves. It needs the per-phase threshold: a fixed KL
+  threshold does not shrink with w.
+
+The state (every step's D, with entropy-scaled w every step's H and every event's w, the refresh
+events and their anchor directories) is written to
 ``<output>/opd_refresh/state.json`` after every step. A resumed run (first step N > 1) replays the
 rule on D_1 .. D_{N-1}: an event that ended at step N - 1 is executed at step N (from the resumed
 weights, which are the weights it would have used); otherwise the latest executed event's anchor
@@ -100,6 +116,18 @@ def kd_token_mean_from_metrics(metrics: Mapping) -> float:
     return total / tokens
 
 
+def entropy_token_mean(entropys, response_mask) -> float:
+    """Token mean over the response of the last loop's entropy (torch tensors [B, L])."""
+    if entropys.shape != response_mask.shape:
+        raise ValueError(f"shapes differ: entropy {tuple(entropys.shape)}, mask "
+                         f"{tuple(response_mask.shape)}")
+    mask = response_mask.float()
+    total = float(mask.sum())
+    if total <= 0:
+        raise ValueError("no response tokens to measure the entropy on")
+    return float((entropys.float() * mask).sum()) / total
+
+
 def kl_k1_token_mean(old_log_probs, teacher_log_probs, response_mask) -> float:
     """Token mean over the response of ``log P^(4)_old(y) - log pi_T(y)`` (torch tensors [B, L])."""
     if old_log_probs.shape != teacher_log_probs.shape or old_log_probs.shape != response_mask.shape:
@@ -112,34 +140,67 @@ def kl_k1_token_mean(old_log_probs, teacher_log_probs, response_mask) -> float:
     return float(((old_log_probs.float() - teacher_log_probs.float()) * mask).sum()) / total
 
 
+# keys added to the rule after state files were first written (a state file without them resumes
+# as the rule it was written with)
+RULE_DEFAULTS = {"phase_ratio": None, "omega": None}
+
+
 @dataclass(frozen=True)
 class RefreshRule:
-    """``window`` W and exactly one of ``threshold`` (a fixed KL) or ``ratio`` (c: kappa = c * the
-    mean D of the run's first W steps)."""
+    """``window`` W and exactly one of ``threshold`` (a fixed KL), ``ratio`` (c: kappa = c * the
+    mean D of the run's first W steps) and ``phase_ratio`` (c: kappa of a phase = c * D at the
+    phase's first step). ``omega`` (w_0, with ``phase_ratio`` only) scales w by the entropy: the
+    phase after a refresh uses w_0 * min(1, H_m / H_0)."""
 
     window: int
     threshold: Optional[float] = None
     ratio: Optional[float] = None
+    phase_ratio: Optional[float] = None
+    omega: Optional[float] = None
 
     def __post_init__(self):
         w = self.window
         if isinstance(w, bool) or not isinstance(w, int) or w < 1:
             raise ValueError(f"refresh window must be an integer >= 1, got {w!r}")
-        if (self.threshold is None) == (self.ratio is None):
-            raise ValueError("give exactly one of the refresh threshold (a fixed KL) and the "
-                             f"refresh ratio (x the first window's mean); got threshold "
-                             f"{self.threshold!r}, ratio {self.ratio!r}")
+        given = [n for n in ("threshold", "ratio", "phase_ratio") if getattr(self, n) is not None]
+        if len(given) != 1:
+            raise ValueError("give exactly one of the refresh threshold (a fixed KL), the "
+                             "refresh ratio (x the first window's mean) and the phase ratio (x "
+                             f"the KL at the phase's first step); got threshold "
+                             f"{self.threshold!r}, ratio {self.ratio!r}, phase ratio "
+                             f"{self.phase_ratio!r}")
         if self.threshold is not None and not (0 < self.threshold < math.inf):
             raise ValueError(f"refresh threshold must be a finite KL > 0, got {self.threshold!r}")
         if self.ratio is not None and not 0 < self.ratio < 1:
             raise ValueError(f"refresh ratio must be in (0, 1), got {self.ratio!r}")
+        if self.phase_ratio is not None and not 0 < self.phase_ratio < 1:
+            raise ValueError(f"refresh phase ratio must be in (0, 1), got {self.phase_ratio!r}")
+        if self.omega is not None:
+            if self.phase_ratio is None:
+                raise ValueError("the entropy-scaled w needs the phase ratio: a fixed KL "
+                                 "threshold does not shrink with w")
+            if not (0 < self.omega < math.inf):
+                raise ValueError(f"the initial w must be a finite number > 0, got {self.omega!r}")
+
+    @property
+    def entropy_scaled(self) -> bool:
+        return self.omega is not None
 
     def describe(self, statistic: str = "kl_k1_token_mean") -> str:
-        kappa = (f"{self.threshold}" if self.threshold is not None
-                 else f"{self.ratio} x the mean of steps 1-{self.window}")
+        if self.threshold is not None:
+            kappa = f"{self.threshold}"
+        elif self.ratio is not None:
+            kappa = f"{self.ratio} x the mean of steps 1-{self.window}"
+        else:
+            kappa = f"{self.phase_ratio} x its value at the phase's first step"
         name = {"kl_k1_token_mean": "KL k1", "kl_full_token_mean": "full-vocabulary KL",
                 "kl_topk_token_mean": "top-k renormalised KL"}[statistic]
-        return f"the latest {self.window}-step mean of {name} < {kappa}"
+        text = f"the latest {self.window}-step mean of {name} < {kappa}"
+        if self.entropy_scaled:
+            text += (f"; w of the phase after a refresh = {self.omega} x min(1, H / H_0), H the "
+                     f"{self.window}-step mean of the last loop's entropy and H_0 its mean over "
+                     f"steps 1-{self.window}")
+        return text
 
 
 @dataclass
@@ -151,6 +212,9 @@ class RefreshEvent:
     anchor_dir: Optional[str] = None  # set once the anchor has been written and loaded
     executed_at_step: Optional[int] = None
     sync_seconds: Optional[float] = None
+    # entropy-scaled w only: w of the phase this event starts and the H_m / H_0 it came from
+    omega: Optional[float] = None
+    entropy_ratio: Optional[float] = None
 
 
 class RefreshController:
@@ -159,12 +223,17 @@ class RefreshController:
     def __init__(self, rule: RefreshRule):
         self.rule = rule
         self.values: Dict[int, float] = {}
+        self.entropies: Dict[int, float] = {}   # H_t (entropy-scaled w only)
         self.events: List[RefreshEvent] = []
         self.phase = 0
         self.phase_start = 1   # first step of the current phase
         self.initial: Optional[float] = None   # mean D of steps 1 .. W
         self.threshold: Optional[float] = rule.threshold
         self.window_mean: Optional[float] = None  # latest W-step mean inside the phase
+        self.phase_start_value: Optional[float] = None  # D at the phase's first step
+        self.entropy_initial: Optional[float] = None    # H_0: mean H of steps 1 .. W
+        self.omega: Optional[float] = rule.omega        # w of the current phase
+        self.entropy_ratio: Optional[float] = 1.0 if rule.entropy_scaled else None
         self.last_step = 0
 
     @property
@@ -172,21 +241,35 @@ class RefreshController:
         """Steps of the current phase in the window (W: the rule is checked)."""
         return min(self.last_step - self.phase_start + 1, self.rule.window)
 
-    def observe(self, step: int, value: float) -> Optional[RefreshEvent]:
-        """Record D at ``step`` (must follow the previous step); return the event if the W-step
-        mean ending here is below the threshold."""
+    def observe(self, step: int, value: float,
+                entropy: Optional[float] = None) -> Optional[RefreshEvent]:
+        """Record D (and, with the entropy-scaled w, H) at ``step`` (must follow the previous
+        step); return the event if the W-step mean ending here is below the threshold."""
         if step != self.last_step + 1:
             raise ValueError(f"steps must be consecutive: got {step} after {self.last_step}")
         value = float(value)
         if not math.isfinite(value):
             raise ValueError(f"KL estimate at step {step} is not finite: {value!r}")
+        if self.rule.entropy_scaled:
+            if entropy is None:
+                raise ValueError(f"the entropy-scaled w needs the entropy of step {step}")
+            entropy = float(entropy)
+            if not (math.isfinite(entropy) and entropy > 0):
+                raise ValueError(f"entropy at step {step} must be finite and > 0: {entropy!r}")
+            self.entropies[step] = entropy
         self.values[step] = value
         self.last_step = step
         window = self.rule.window
+        if self.rule.phase_ratio is not None and step == self.phase_start:
+            # the anchor is the model that sampled this step: D here is KL(anchor || teacher)
+            self.phase_start_value = value
+            self.threshold = self.rule.phase_ratio * value
         if step == window and self.initial is None:
             self.initial = sum(self.values[s] for s in range(1, window + 1)) / window
             if self.rule.ratio is not None:
                 self.threshold = self.rule.ratio * self.initial
+            if self.rule.entropy_scaled:
+                self.entropy_initial = sum(self.entropies[s] for s in range(1, window + 1)) / window
         if self.window_fill < window:
             self.window_mean = None
             return None
@@ -195,32 +278,54 @@ class RefreshController:
             return None
         event = RefreshEvent(after_step=step, phase=self.phase, window_mean=self.window_mean,
                              threshold=self.threshold)
+        if self.rule.entropy_scaled:
+            recent = sum(self.entropies[s] for s in range(step - window + 1, step + 1)) / window
+            event.entropy_ratio = min(1.0, recent / self.entropy_initial)
+            event.omega = self.rule.omega * event.entropy_ratio
+            self.omega, self.entropy_ratio = event.omega, event.entropy_ratio
         self.events.append(event)
         self.phase += 1
         self.phase_start = step + 1
         return event
 
     @classmethod
-    def replay(cls, rule: RefreshRule, values: Mapping[int, float],
-               until: int) -> "RefreshController":
-        """The controller after observing ``values`` at steps 1 .. ``until``."""
+    def replay(cls, rule: RefreshRule, values: Mapping[int, float], until: int,
+               entropies: Optional[Mapping[int, float]] = None) -> "RefreshController":
+        """The controller after observing ``values`` (and ``entropies``) at steps 1 .. ``until``."""
         missing = [s for s in range(1, until + 1) if s not in values]
         if missing:
             raise ValueError(f"cannot replay the refresh rule: no KL value for steps {missing[:5]}"
                              + (" ..." if len(missing) > 5 else ""))
+        entropies = entropies or {}
+        if rule.entropy_scaled:
+            missing = [s for s in range(1, until + 1) if s not in entropies]
+            if missing:
+                raise ValueError("cannot replay the entropy-scaled w: no entropy for steps "
+                                 f"{missing[:5]}" + (" ..." if len(missing) > 5 else ""))
         controller = cls(rule)
         for step in range(1, until + 1):
-            controller.observe(step, values[step])
+            controller.observe(step, values[step], entropies.get(step))
         return controller
 
     def metrics(self) -> Dict[str, float]:
         nan = float("nan")
-        return {"opd_refresh/phase": float(self.phase),
-                "opd_refresh/refreshes": float(len(self.events)),
-                "opd_refresh/threshold": nan if self.threshold is None else self.threshold,
-                "opd_refresh/initial": nan if self.initial is None else self.initial,
-                "opd_refresh/window_mean": nan if self.window_mean is None else self.window_mean,
-                "opd_refresh/window_fill": float(max(self.window_fill, 0))}
+        metrics = {"opd_refresh/phase": float(self.phase),
+                   "opd_refresh/refreshes": float(len(self.events)),
+                   "opd_refresh/threshold": nan if self.threshold is None else self.threshold,
+                   "opd_refresh/initial": nan if self.initial is None else self.initial,
+                   "opd_refresh/window_mean": nan if self.window_mean is None else self.window_mean,
+                   "opd_refresh/window_fill": float(max(self.window_fill, 0))}
+        if self.rule.phase_ratio is not None:
+            start = self.phase_start_value
+            metrics["opd_refresh/phase_start_kl"] = nan if start is None else start
+        if self.rule.entropy_scaled:
+            # after the step that schedules a refresh these are the next phase's w and ratio
+            metrics["opd_refresh/omega"] = self.omega
+            metrics["opd_refresh/entropy_ratio"] = self.entropy_ratio
+            metrics["opd_refresh/entropy"] = self.entropies.get(self.last_step, nan)
+            initial = self.entropy_initial
+            metrics["opd_refresh/entropy_initial"] = nan if initial is None else initial
+        return metrics
 
 
 def anchor_is_complete(path: str) -> bool:
@@ -234,7 +339,8 @@ class RefreshDriver:
     pending refresh, or restores the anchor of a resumed run); ``after_step(step, old, teacher,
     mask)`` records that step's D and returns the step's ``opd_refresh/*`` metrics. ``wg`` needs
     ``refresh_opd_anchor(path)`` (write the actor's weights to ``path`` and rebuild the teacher
-    from it) and ``load_opd_anchor(path)`` (rebuild the teacher from an existing directory).
+    from it) and ``load_opd_anchor(path)`` (rebuild the teacher from an existing directory); with
+    the entropy-scaled w also ``set_opd_omega(w)`` (every rank's teacher uses w from now on).
     ``statistic`` (``STATISTICS``) names D_t: ``kl_k1_token_mean`` is computed by ``after_step``
     from the sampled-token log-probs; the others are passed to ``record`` by the caller.
     """
@@ -258,9 +364,16 @@ class RefreshDriver:
     # ---------- state file ----------
 
     def _state(self) -> dict:
-        return {"rule": asdict(self.rule), "statistic": self.statistic,
-                "values": {str(k): v for k, v in sorted(self.controller.values.items())},
-                "events": [asdict(e) for e in self.controller.events]}
+        # the later keys are written only when set: the state file of the earlier rules is unchanged
+        rule = {k: v for k, v in asdict(self.rule).items()
+                if k not in RULE_DEFAULTS or v != RULE_DEFAULTS[k]}
+        state = {"rule": rule, "statistic": self.statistic,
+                 "values": {str(k): v for k, v in sorted(self.controller.values.items())},
+                 "events": [asdict(e) for e in self.controller.events]}
+        if self.rule.entropy_scaled:
+            state["entropies"] = {str(k): v
+                                  for k, v in sorted(self.controller.entropies.items())}
+        return state
 
     def save(self) -> None:
         os.makedirs(self.dir, exist_ok=True)
@@ -290,7 +403,10 @@ class RefreshDriver:
         if state is None:
             raise RuntimeError(f"resuming at step {step} needs {self.state_path} (the refresh "
                                "state of the run being resumed)")
-        if state.get("rule") != asdict(self.rule):
+        saved_rule = state.get("rule")
+        if isinstance(saved_rule, dict):
+            saved_rule = {**RULE_DEFAULTS, **saved_rule}
+        if saved_rule != asdict(self.rule):
             saved = state.get("rule") or {k: state[k] for k in ("ratio", "block") if k in state}
             raise RuntimeError(f"refresh settings changed on resume: saved {saved}; now "
                                f"{asdict(self.rule)}")
@@ -299,7 +415,8 @@ class RefreshDriver:
             raise RuntimeError(f"refresh statistic changed on resume: saved {saved_statistic}; "
                                f"now {self.statistic} (opd.estimator changed)")
         values = {int(k): float(v) for k, v in state["values"].items()}
-        self.controller = RefreshController.replay(self.rule, values, step - 1)
+        entropies = {int(k): float(v) for k, v in (state.get("entropies") or {}).items()}
+        self.controller = RefreshController.replay(self.rule, values, step - 1, entropies)
         saved = {int(e["after_step"]): e for e in state.get("events", [])}
         executed = None
         for event in self.controller.events:
@@ -320,6 +437,10 @@ class RefreshDriver:
             wg.load_opd_anchor(executed.anchor_dir)
             self._log(f"[opd_refresh] resume at step {step}: loaded the anchor "
                       f"{executed.anchor_dir} ({self._clock() - t0:.1f} s)")
+            if executed.omega is not None:  # the replayed w of the phase that anchor started
+                wg.set_opd_omega(executed.omega)
+                self._log(f"[opd_refresh] resume at step {step}: w = {executed.omega:.4f} "
+                          f"(entropy ratio {executed.entropy_ratio:.3f})")
         elif self.pending is None:
             self._log(f"[opd_refresh] resume at step {step}: no refresh yet, frozen initial anchor")
         self.started = True
@@ -337,38 +458,59 @@ class RefreshDriver:
         wg.refresh_opd_anchor(path)
         if not anchor_is_complete(path):
             raise RuntimeError(f"the actor worker did not finish the anchor directory {path}")
+        if event.omega is not None:
+            wg.set_opd_omega(event.omega)
         event.anchor_dir = path
         event.executed_at_step = step
         event.sync_seconds = self._clock() - t0
         self.pending = None
         self._refreshed_at = step
+        scaled = ("" if event.omega is None else
+                  f"; w = {event.omega:.4f} (entropy ratio {event.entropy_ratio:.3f})")
         self._log(f"[opd_refresh] step {step}: anchor <- current model (refresh "
                   f"{len(self.controller.events)}, {self.rule.window}-step mean "
-                  f"{event.window_mean:.5f} < {event.threshold:.5f}; {event.sync_seconds:.1f} s) "
-                  f"-> {path}")
+                  f"{event.window_mean:.5f} < {event.threshold:.5f}; {event.sync_seconds:.1f} s"
+                  f"{scaled}) -> {path}")
         self.save()
 
-    def after_step(self, step: int, old_log_probs, teacher_log_probs,
-                   response_mask) -> Dict[str, float]:
-        """D_t = k1 from the sampled-token log-probs (``sampled`` / ``k2``), then ``record``."""
+    def after_step(self, step: int, old_log_probs, teacher_log_probs, response_mask,
+                   entropys=None) -> Dict[str, float]:
+        """D_t = k1 from the sampled-token log-probs (``sampled`` / ``k2``), then ``record``.
+        ``entropys`` (the last loop's per-token entropy) gives H_t for the entropy-scaled w."""
         if self.statistic != "kl_k1_token_mean":
             raise RuntimeError(f"after_step computes KL k1; this run's statistic is "
                                f"{self.statistic} (use record)")
         return self.record(step, kl_k1_token_mean(old_log_probs, teacher_log_probs,
-                                                  response_mask))
+                                                  response_mask),
+                           self.step_entropy(entropys, response_mask))
 
-    def record(self, step: int, value: float) -> Dict[str, float]:
-        """Record D_t = ``value`` (this run's ``statistic``) and return the step's metrics."""
+    def step_entropy(self, entropys, response_mask) -> Optional[float]:
+        """H_t of the entropy-scaled w (None when the rule does not use it)."""
+        if not self.rule.entropy_scaled:
+            return None
+        if entropys is None:
+            raise RuntimeError("opd.omega_entropy_scaled needs the last loop's entropy from "
+                               "compute_log_prob (entropys)")
+        return entropy_token_mean(entropys, response_mask)
+
+    def record(self, step: int, value: float, entropy: Optional[float] = None) -> Dict[str, float]:
+        """Record D_t = ``value`` (this run's ``statistic``), with the entropy-scaled w also
+        H_t = ``entropy``, and return the step's metrics."""
         phase_start = self.controller.phase_start
-        event = self.controller.observe(step, value)
-        if step == self.rule.window and self.controller.initial is not None:
+        event = self.controller.observe(step, value, entropy)
+        if self.rule.phase_ratio is not None and step == phase_start:
+            self._log(f"[opd_refresh] step {step}: phase {self.controller.phase} starts at KL "
+                      f"{value:.5f}; threshold {self.controller.threshold:.5f}")
+        elif step == self.rule.window and self.controller.initial is not None:
             self._log(f"[opd_refresh] step {step}: mean KL of steps 1-{step} "
                       f"{self.controller.initial:.5f}; threshold {self.controller.threshold:.5f}")
         if event is not None:
             self.pending = event
+            scaled = ("" if event.omega is None else
+                      f" with w = {event.omega:.4f} (entropy ratio {event.entropy_ratio:.3f})")
             self._log(f"[opd_refresh] step {step}: {self.rule.window}-step mean "
                       f"{event.window_mean:.5f} < {event.threshold:.5f}; refresh at step "
-                      f"{step + 1}")
+                      f"{step + 1}{scaled}")
             if event.phase > 0 and step - phase_start + 1 == self.rule.window:
                 self._log(f"[opd_refresh] warning: the first {self.rule.window} steps after the "
                           f"refresh at step {phase_start} are already below the threshold; the "
@@ -420,10 +562,16 @@ class RefreshTrainerMixin:
 
     def _opd_refresh_after_old_log_prob(self, refresh: Optional[RefreshDriver], result: Mapping,
                                         response_mask) -> None:
-        if refresh is None or refresh.statistic != "kl_k1_token_mean":
-            return  # full / topk: D_t comes from the training forward (_update_actor)
+        if refresh is None:
+            return
+        if refresh.statistic != "kl_k1_token_mean":
+            # full / topk: D_t comes from the training forward (_update_actor); H_t is kept for it
+            self._looprl_refresh_entropy = refresh.step_entropy(result.get("entropys"),
+                                                                response_mask)
+            return
         self._looprl_refresh_metrics = refresh.after_step(
-            self.global_steps, result["old_log_probs"], result["teacher_log_probs"], response_mask)
+            self.global_steps, result["old_log_probs"], result["teacher_log_probs"], response_mask,
+            result.get("entropys"))
 
     def _update_actor(self, *args, **kwargs):
         output = super()._update_actor(*args, **kwargs)
@@ -433,7 +581,9 @@ class RefreshTrainerMixin:
             value = kd_token_mean_from_metrics(metrics)
             for key in (KD_SUM_METRIC, KD_TOKENS_METRIC):
                 metrics.pop(key, None)  # raw sums: only their ratio is meaningful
-            self._looprl_refresh_metrics = refresh.record(self.global_steps, value)
+            self._looprl_refresh_metrics = refresh.record(
+                self.global_steps, value, getattr(self, "_looprl_refresh_entropy", None))
+            self._looprl_refresh_entropy = None
         extra = getattr(self, "_looprl_refresh_metrics", None)
         if extra:
             metrics = output.meta_info.setdefault("metrics", {})
