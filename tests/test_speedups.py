@@ -120,6 +120,22 @@ def test_per_loop_grad_mode_skips_last_loop_grad_for_pure_vocab_opd():
         assert engine_utils.per_loop_grad_mode(cfg) == "last"
 
 
+def test_topk32_gather_saves_only_indices_and_matches_native_gradient():
+    g = torch.Generator().manual_seed(42)
+    logits = torch.randn(2, 7, 257, generator=g, requires_grad=True)
+    teacher = torch.zeros_like(logits)  # ties must still select distinct columns
+    saved = []
+    with torch.autograd.graph.saved_tensors_hooks(
+            lambda x: (saved.append(x.shape), x)[1], lambda x: x):
+        actual, _, idx = rltt_per_loop.topk_renormalized(logits, teacher, 32)
+    assert saved and all(shape == idx.shape for shape in saved)
+    expected = logits.gather(-1, idx).log_softmax(-1)
+    assert torch.equal(actual, expected)
+    grad = torch.randn(actual.shape, generator=g)
+    assert torch.equal(torch.autograd.grad(actual, logits, grad)[0],
+                       torch.autograd.grad(expected, logits, grad)[0])
+
+
 @pytest.mark.parametrize("divergence", ["reverse", "forward"])
 @pytest.mark.parametrize("use_bf16", [False, True])
 def test_uncheckpointed_topk_opd_matches_checkpointed_and_halves_lm_head_calls(
@@ -556,3 +572,25 @@ def test_copy_engine_weights_on_fsdp1_matches_a_rebuilt_teacher(tmp_path, skip_f
     assert refused and untouched
     # without freeing the gathered root the teacher mixes the old root with the new blocks
     assert same is (not skip_free)
+
+
+def test_topk_refresh_token_weighting_verl_engine():
+    """Exercise verl's real micro-batch accumulator, DP reduction and trainer shapes."""
+    vm = pytest.importorskip("verl.utils.metric")
+    from verl.utils.py_functional import append_to_dict
+    from looprl_method.refresh import KD_SUM_METRIC, KD_TOKENS_METRIC, kd_token_mean_from_metrics
+
+    ranks = []
+    for rank in range(8):
+        metrics = {}
+        for micro in range(4):  # FSDP forces same_micro_num_in_dp, token counts differ
+            append_to_dict(metrics, vm.Metric.from_dict({
+                KD_SUM_METRIC: float((rank + 1) ** 2 + micro),
+                KD_TOKENS_METRIC: float(100 + rank + micro),
+            }, aggregation=vm.AggregationType.SUM))
+        ranks.append(metrics)
+    actor = {}
+    append_to_dict(actor, {"actor/" + key: vm.Metric.aggregate_dp([r[key] for r in ranks])
+                           for key in (KD_SUM_METRIC, KD_TOKENS_METRIC)})
+    assert kd_token_mean_from_metrics(actor) == 864 / 3360
+    assert kd_token_mean_from_metrics(vm.reduce_metrics(actor)) == 864 / 3360

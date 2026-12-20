@@ -403,8 +403,7 @@ def extrap_token_stats(
 
 # ---------- full-vocabulary OPD (``looprl_method.opd``, estimator ``full``) ----------
 
-# For top-k <= this bound, ``topk_renormalized`` gathers from ``logits`` directly (GatherBackward0
-# saves only ``idx``, never the vocabulary-sized ``logits``) and the full-vocabulary monitoring
+# For top-k <= this bound, _GatherTopK saves only the indices for backward and the monitoring
 # ``log_softmax`` runs under ``no_grad``, so autograd retains only (B, chunk, k) tensors (~1 MB at
 # chunk=2048, k=32) and skipping ``checkpoint`` avoids re-running the two teacher lm_heads, student
 # lm_head, four full-vocabulary log_softmaxes and top-k in backward.
@@ -425,6 +424,26 @@ def opd_teacher_log_probs(teacher_ref_logits: torch.Tensor, teacher_last_logits:
     return F.log_softmax((log_last + term) / temperature, dim=-1)
 
 
+class _GatherTopK(torch.autograd.Function):
+    """Gather unique top-k columns without retaining the full logits for backward.
+
+    PyTorch 2.11 GatherBackward0 saves the input tensor as well as the indices.
+    Only its shape is needed to scatter the gradient back into vocabulary order.
+    """
+
+    @staticmethod
+    def forward(ctx, logits, idx):
+        ctx.input_shape = logits.shape
+        ctx.save_for_backward(idx)
+        return logits.gather(-1, idx)
+
+    @staticmethod
+    def backward(ctx, grad):
+        (idx,) = ctx.saved_tensors
+        # topk returns distinct indices even for tied values.
+        return grad.new_zeros(ctx.input_shape).scatter_(-1, idx, grad), None
+
+
 def topk_renormalized(student_logits: torch.Tensor, log_q: torch.Tensor, k: int
                       ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Both distributions restricted to the teacher's ``k`` most likely tokens and renormalised.
@@ -439,7 +458,7 @@ def topk_renormalized(student_logits: torch.Tensor, log_q: torch.Tensor, k: int
         idx = log_q.topk(int(k), dim=-1).indices
         log_q_k = log_q.gather(-1, idx)
         log_q_k = log_q_k - log_q_k.logsumexp(-1, keepdim=True)
-    log_p_k = F.log_softmax(student_logits.gather(-1, idx), dim=-1)
+    log_p_k = F.log_softmax(_GatherTopK.apply(student_logits, idx), dim=-1)
     return log_p_k, log_q_k, idx
 
 
