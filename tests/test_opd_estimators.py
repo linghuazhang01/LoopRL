@@ -26,6 +26,9 @@ from rltt_baseline.ouro_rltt.rltt_per_loop import (
     topk_renormalized,
 )
 
+# Native verl 0.9.1 requires an explicit validation parquet even for config-only dry runs.
+VAL_FILE = "verl_overrides.data.val_files=[math500.parquet]"
+
 V, H, B, S = 40, 6, 2, 5
 
 
@@ -318,7 +321,7 @@ def test_group_dry_runs(env, capsys, monkeypatch, size, estimator, status):
 
     _clean_launch_env(monkeypatch)
     name = N1_GROUPS[size][estimator]
-    assert launch.main(["--config", str(paths.config_file(name)), "--dry-run"]) == 0
+    assert launch.main(["--config", str(paths.config_file(name)), "--dry-run", VAL_FILE]) == 0
     resolved = json.loads(capsys.readouterr().out)
     ar = resolved["verl_overrides"]["actor_rollout_ref"]
     extra = {"topk": 32} if estimator == "topk" else {}
@@ -387,7 +390,7 @@ def test_refresh_dry_runs(env, capsys, monkeypatch, size, estimator, status, sta
 
     _clean_launch_env(monkeypatch)
     name = _refresh_name(size, estimator)
-    assert launch.main(["--config", str(paths.config_file(name)), "--dry-run"]) == 0
+    assert launch.main(["--config", str(paths.config_file(name)), "--dry-run", VAL_FILE]) == 0
     resolved = json.loads(capsys.readouterr().out)
     section = resolved["verl_overrides"]["actor_rollout_ref"]["actor"]["opd"]
     assert section["teacher"] == "refresh" and section["refresh_threshold"] == KAPPA[size][0]

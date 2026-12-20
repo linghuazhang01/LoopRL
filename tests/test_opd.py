@@ -15,6 +15,9 @@ from rltt_baseline import config as rcfg
 from rltt_baseline import loop_cd, paths, plc
 from rltt_baseline.ouro_rltt.rltt_per_loop import extrap_token_stats, per_loop_token_stats
 
+# Native verl 0.9.1 requires an explicit validation parquet even for config-only dry runs.
+VAL_FILE = "verl_overrides.data.val_files=[math500.parquet]"
+
 CONFIG = paths.config_file("opd_loopcd_1p4b_8gpu.yaml")
 ENV = {
     "LOOPRL_OURO_DIR": "/models/Ouro-1.4B-Thinking",
@@ -303,7 +306,7 @@ def test_dry_run(env, capsys, monkeypatch):
     from rltt_baseline import launch
 
     _clean_launch_env(monkeypatch)
-    assert launch.main(["--config", str(CONFIG), "--dry-run"]) == 0
+    assert launch.main(["--config", str(CONFIG), "--dry-run", VAL_FILE]) == 0
     resolved = json.loads(capsys.readouterr().out)
     ar = resolved["verl_overrides"]["actor_rollout_ref"]
     assert ar["actor"]["opd"] == {**SAMPLED_SECTION, **COEF_DEFAULTS}
@@ -535,7 +538,7 @@ def test_full_dry_run(env, capsys, monkeypatch):
     from rltt_baseline import launch
 
     _clean_launch_env(monkeypatch)
-    assert launch.main(["--config", str(FULL_CONFIGS["forward"]), "--dry-run"]) == 0
+    assert launch.main(["--config", str(FULL_CONFIGS["forward"]), "--dry-run", VAL_FILE]) == 0
     resolved = json.loads(capsys.readouterr().out)
     ar = resolved["verl_overrides"]["actor_rollout_ref"]
     assert ar["actor"]["opd"] == {"enabled": True, "omega": 0.5, "ref_loop": 1,
@@ -717,7 +720,7 @@ def test_k2_dry_run(env, capsys, monkeypatch):
     from rltt_baseline import launch
 
     _clean_launch_env(monkeypatch)
-    assert launch.main(["--config", str(CONFIG), "--dry-run", "opd.estimator=k2",
+    assert launch.main(["--config", str(CONFIG), "--dry-run", VAL_FILE, "opd.estimator=k2",
                         "opd.rl_coef=1", "opd.kd_coef=0.002"]) == 0
     resolved = json.loads(capsys.readouterr().out)
     ar = resolved["verl_overrides"]["actor_rollout_ref"]
@@ -845,7 +848,7 @@ def test_grpo_k2_dry_run(env, capsys, monkeypatch):
     from rltt_baseline import launch
 
     _clean_launch_env(monkeypatch)
-    assert launch.main(["--config", str(GRPO_K2_CONFIG), "--dry-run"]) == 0
+    assert launch.main(["--config", str(GRPO_K2_CONFIG), "--dry-run", VAL_FILE]) == 0
     resolved = json.loads(capsys.readouterr().out)
     ar = resolved["verl_overrides"]["actor_rollout_ref"]
     assert ar["actor"]["opd"] == {**GRPO_K2_SECTION, "teacher": "frozen", **EXTRA_DEFAULTS}
@@ -936,7 +939,7 @@ def test_elpo_dry_run(env, capsys, monkeypatch):
     from rltt_baseline import launch
 
     _clean_launch_env(monkeypatch)
-    assert launch.main(["--config", str(ELPO_CONFIG), "--dry-run"]) == 0
+    assert launch.main(["--config", str(ELPO_CONFIG), "--dry-run", VAL_FILE]) == 0
     resolved = json.loads(capsys.readouterr().out)
     ar = resolved["verl_overrides"]["actor_rollout_ref"]
     assert ar["actor"]["opd"] == {"enabled": True, "omega": 0.5, "ref_loop": 1,
@@ -1016,7 +1019,7 @@ def test_loopopd_dry_run(env, capsys, monkeypatch, config, teacher, status):
     from rltt_baseline import launch
 
     _clean_launch_env(monkeypatch)
-    assert launch.main(["--config", str(config), "--dry-run"]) == 0
+    assert launch.main(["--config", str(config), "--dry-run", VAL_FILE]) == 0
     resolved = json.loads(capsys.readouterr().out)
     ar = resolved["verl_overrides"]["actor_rollout_ref"]
     assert ar["actor"]["opd"] == {**COEF_DEFAULTS, **LOOPOPD_SECTION, "teacher": teacher}
@@ -1058,7 +1061,7 @@ def test_grpo_k2_online_dry_run(env, capsys, monkeypatch):
     from rltt_baseline import launch
 
     _clean_launch_env(monkeypatch)
-    assert launch.main(["--config", str(GRPO_K2_ONLINE_CONFIG), "--dry-run"]) == 0
+    assert launch.main(["--config", str(GRPO_K2_ONLINE_CONFIG), "--dry-run", VAL_FILE]) == 0
     resolved = json.loads(capsys.readouterr().out)
     ar = resolved["verl_overrides"]["actor_rollout_ref"]
     assert ar["actor"]["opd"] == {**GRPO_K2_SECTION, "kd_coef": 0.05, "teacher": "online",
@@ -1180,7 +1183,7 @@ def test_pure_opd_sampled_dry_run(env, capsys, monkeypatch):
     from rltt_baseline import launch
 
     _clean_launch_env(monkeypatch)
-    assert launch.main(["--config", str(paths.config_file(PURE_SAMPLED)), "--dry-run"]) == 0
+    assert launch.main(["--config", str(paths.config_file(PURE_SAMPLED)), "--dry-run", VAL_FILE]) == 0
     resolved = json.loads(capsys.readouterr().out)
     ar = resolved["verl_overrides"]["actor_rollout_ref"]
     assert ar["actor"]["opd"] == {**SAMPLED_SECTION, **COEF_DEFAULTS}
@@ -1236,7 +1239,7 @@ def test_refresh_w03_dry_run(env, capsys, monkeypatch):
     from rltt_baseline import launch
 
     _clean_launch_env(monkeypatch)
-    assert launch.main(["--config", str(paths.config_file(REFRESH_W03)), "--dry-run"]) == 0
+    assert launch.main(["--config", str(paths.config_file(REFRESH_W03)), "--dry-run", VAL_FILE]) == 0
     resolved = json.loads(capsys.readouterr().out)
     ar = resolved["verl_overrides"]["actor_rollout_ref"]
     assert ar["actor"]["opd"] == {**BETA005_SECTION, "teacher": "frozen", **EXTRA_DEFAULTS,
@@ -1279,7 +1282,7 @@ def test_opd_refresh_w03_dry_run(env, capsys, monkeypatch):
     from rltt_baseline import launch
 
     _clean_launch_env(monkeypatch)
-    assert launch.main(["--config", str(paths.config_file(OPD_REFRESH_W03)), "--dry-run"]) == 0
+    assert launch.main(["--config", str(paths.config_file(OPD_REFRESH_W03)), "--dry-run", VAL_FILE]) == 0
     resolved = json.loads(capsys.readouterr().out)
     ar = resolved["verl_overrides"]["actor_rollout_ref"]
     assert ar["actor"]["opd"] == {**SAMPLED_SECTION, **COEF_DEFAULTS, **FAMILY[REFRESH_KL0025],
@@ -1326,7 +1329,7 @@ def test_family_dry_runs(env, capsys, monkeypatch, name, status, run_name):
     from rltt_baseline import launch
 
     _clean_launch_env(monkeypatch)
-    assert launch.main(["--config", str(paths.config_file(name)), "--dry-run"]) == 0
+    assert launch.main(["--config", str(paths.config_file(name)), "--dry-run", VAL_FILE]) == 0
     resolved = json.loads(capsys.readouterr().out)
     ar = resolved["verl_overrides"]["actor_rollout_ref"]
     expected = {**BETA005_SECTION, "teacher": "frozen", **EXTRA_DEFAULTS,

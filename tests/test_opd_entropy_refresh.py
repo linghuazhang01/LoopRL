@@ -20,6 +20,9 @@ from looprl_method import refresh as opd_refresh
 from rltt_baseline import config as rcfg
 from rltt_baseline import paths
 
+# Native verl 0.9.1 requires an explicit validation parquet even for config-only dry runs.
+VAL_FILE = "verl_overrides.data.val_files=[math500.parquet]"
+
 PHASE = opd_refresh.RefreshRule(window=5, phase_ratio=0.5)
 SCALED = opd_refresh.RefreshRule(window=5, phase_ratio=0.5, omega=0.3)
 # the two configs (user 2026-12-20): w_0 0.3, ratio 0.3; sampled tokens | the teacher's top-32
@@ -415,7 +418,7 @@ def test_topk_w05_dry_run(env, capsys, monkeypatch):
     from rltt_baseline import launch
 
     _clean_launch_env(monkeypatch)
-    assert launch.main(["--config", str(paths.config_file(TOPK_W05)), "--dry-run"]) == 0
+    assert launch.main(["--config", str(paths.config_file(TOPK_W05)), "--dry-run", VAL_FILE]) == 0
     resolved = json.loads(capsys.readouterr().out)
     ar = resolved["verl_overrides"]["actor_rollout_ref"]
     assert ar["actor"]["opd"] == {**COEF_DEFAULTS, **SAMPLED_SECTION, "estimator": "topk",
@@ -442,7 +445,7 @@ def test_dry_run(env, capsys, monkeypatch, config, section, policy_start, run_na
     from rltt_baseline import launch
 
     _clean_launch_env(monkeypatch)
-    assert launch.main(["--config", str(paths.config_file(config)), "--dry-run"]) == 0
+    assert launch.main(["--config", str(paths.config_file(config)), "--dry-run", VAL_FILE]) == 0
     resolved = json.loads(capsys.readouterr().out)
     ar = resolved["verl_overrides"]["actor_rollout_ref"]
     assert ar["actor"]["opd"] == {**COEF_DEFAULTS, **section, "omega": 0.3, "teacher": "refresh",
@@ -479,7 +482,7 @@ def test_32x8_dry_run(env, capsys, monkeypatch, config):
     from rltt_baseline import launch
 
     _clean_launch_env(monkeypatch)
-    assert launch.main(["--config", str(paths.config_file(config)), "--dry-run"]) == 0
+    assert launch.main(["--config", str(paths.config_file(config)), "--dry-run", VAL_FILE]) == 0
     resolved = json.loads(capsys.readouterr().out)
     assert resolved["verl_overrides"]["data"]["train_batch_size"] == 32
     ar = resolved["verl_overrides"]["actor_rollout_ref"]
@@ -510,7 +513,7 @@ def test_topk_w05_32x8_dry_run(env, capsys, monkeypatch):
     from rltt_baseline import launch
 
     _clean_launch_env(monkeypatch)
-    assert launch.main(["--config", str(paths.config_file(TOPK_W05_SMALL)), "--dry-run"]) == 0
+    assert launch.main(["--config", str(paths.config_file(TOPK_W05_SMALL)), "--dry-run", VAL_FILE]) == 0
     resolved = json.loads(capsys.readouterr().out)
     assert resolved["verl_overrides"]["data"]["train_batch_size"] == 32
     ar = resolved["verl_overrides"]["actor_rollout_ref"]

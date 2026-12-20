@@ -9,6 +9,9 @@ import pytest
 from rltt_baseline import config as rcfg
 from rltt_baseline import hardware, paths
 
+# Native verl 0.9.1 requires an explicit validation parquet even for config-only dry runs.
+VAL_FILE = "verl_overrides.data.val_files=[math500.parquet]"
+
 CONFIG_DIR = paths.config_file("grpo_baseline_1p4b_8gpu.yaml").parent
 TRAINING_CONFIGS = sorted(CONFIG_DIR.glob("*_8gpu.yaml")) + [CONFIG_DIR / "rltt_baseline.yaml"]
 ENV = {
@@ -142,7 +145,7 @@ def test_dry_run_reports_the_profile(env, capsys, monkeypatch, how):
 
     monkeypatch.setattr(launch, "query_gpus", lambda: None)
     argv = ["--config", str(paths.config_file("grpo_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml")),
-            "--dry-run"]
+            "--dry-run", VAL_FILE]
     if how == "flag":
         argv.insert(2, "--hardware=h800")
     else:
@@ -151,7 +154,7 @@ def test_dry_run_reports_the_profile(env, capsys, monkeypatch, how):
     resolved = json.loads(capsys.readouterr().out)
     assert resolved["hardware"]["profile"] == "h800"
     assert resolved["hardware"]["overrides"] == hardware.PROFILES["h800"]
-    assert resolved["cli_overrides"] == []
+    assert resolved["cli_overrides"] == [VAL_FILE]
     assert resolved["vendor_args"]["ppo_max_token_len"] == 18432
     assert resolved["vendor_args"]["log_prob_max_token_len"] == 18432
     assert resolved["vendor_args"]["vllm_gpu_memory_utilization"] == 0.85
@@ -166,7 +169,7 @@ def test_dry_run_default_profile_is_the_config_as_written(env, capsys, monkeypat
 
     monkeypatch.setattr(launch, "query_gpus", lambda: None)
     assert launch.main(["--config", str(paths.config_file("grpo_baseline_1p4b_8gpu.yaml")),
-                        "--dry-run"]) == 0
+                        "--dry-run", VAL_FILE]) == 0
     resolved = json.loads(capsys.readouterr().out)
     assert resolved["hardware"] == {"profile": "default", "overrides": [], "gpus": None,
                                     "notes": [], "warnings": []}
@@ -182,7 +185,7 @@ def test_dry_run_reads_the_profile_from_env_local(env, capsys, monkeypatch, tmp_
     monkeypatch.setenv("LOOPRL_ENV_FILE", str(env_file))
     monkeypatch.setattr(launch, "query_gpus", lambda: None)
     assert launch.main(["--config", str(paths.config_file("rltt_baseline_1p4b_8gpu.yaml")),
-                        "--dry-run"]) == 0
+                        "--dry-run", VAL_FILE]) == 0
     resolved = json.loads(capsys.readouterr().out)
     assert resolved["hardware"]["profile"] == "h800"
     assert any("re-weights" in n for n in resolved["hardware"]["notes"])  # vendor RLTT loss
@@ -193,7 +196,7 @@ def test_unknown_profile_in_the_environment_is_refused(env, monkeypatch):
 
     monkeypatch.setenv("LOOPRL_HARDWARE", "a100")
     with pytest.raises(SystemExit):
-        launch.main(["--config", str(TRAINING_CONFIGS[0]), "--dry-run"])
+        launch.main(["--config", str(TRAINING_CONFIGS[0]), "--dry-run", VAL_FILE])
 
 
 def test_requirement_files_pin_the_same_versions_except_the_cuda_build():
