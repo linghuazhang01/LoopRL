@@ -414,6 +414,7 @@ def test_grpo_1p4b_config_matches_2p6b_except_model(env):
                                   "opd_sampled_refresh_entw03_ratio03_loopcd_1p4b_8gpu.yaml",
                                   "opd_topk32_rkl_refresh_entw03_ratio03_loopcd_1p4b_8gpu.yaml",
                                   "opd_sampled_refresh_kl0025_cap15_loopcd_1p4b_8gpu.yaml",
+                                  "opd_topk32_rkl_refresh_entw05_ratio05_loopcd_1p4b_8gpu.yaml",
                                   "opd_sampled_online_cap15_loopcd_1p4b_8gpu.yaml",
                                   "grpo_k2_refresh_kl003_loopcd_1p4b_8gpu.yaml",
                                   "grpo_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml",
@@ -430,6 +431,7 @@ def test_grpo_1p4b_config_matches_2p6b_except_model(env):
                                   "opd_sampled_refresh_entw03_ratio03_32x8_loopcd_1p4b_8gpu.yaml",
                                   "opd_topk32_rkl_refresh_entw03_ratio03_32x8_loopcd_1p4b_8gpu.yaml",
                                   # the pure-OPD group, one rollout per prompt (2026-12-16)
+                                  "opd_topk32_rkl_refresh_entw05_ratio05_32x8_loopcd_1p4b_8gpu.yaml",
                                   "opd_sampled_n1_loopcd_1p4b_8gpu.yaml",
                                   "opd_topk32_rkl_n1_loopcd_1p4b_8gpu.yaml",
                                   "opd_full_rkl_n1_loopcd_1p4b_8gpu.yaml",
@@ -512,6 +514,9 @@ MATCHED_GROUPS = {
                  "opd_sampled_refresh_kl0025_cap15_loopcd_1p4b_8gpu.yaml",
              "opd_sampled_online_cap15": "opd_sampled_online_cap15_loopcd_1p4b_8gpu.yaml",
              "grpo_k2_refresh_init07": "grpo_k2_refresh_init07_loopcd_1p4b_8gpu.yaml",
+             # ... the same top-32 config with w_0 0.5 and ratio 0.5 (user 2026-12-20)
+             "opd_topk32_rkl_refresh_entw05_ratio05":
+                 "opd_topk32_rkl_refresh_entw05_ratio05_loopcd_1p4b_8gpu.yaml",
              "grpo_k2_sharpened": "grpo_k2_sharpened_1p4b_8gpu.yaml",  # frozen sharpened teacher
              "grpo_k2_w0": "grpo_k2_w0_1p4b_8gpu.yaml",  # frozen w = 0: the base last loop
              # GRPO + clip-higher 0.28 (its clip_ratio_high is a method key: METHOD_VERL_OVERRIDES)

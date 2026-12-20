@@ -1,0 +1,209 @@
+# Pure OPD (no reward, no beta) with the TOP-32 reverse KL and the REFRESHED anchor, w scaled by
+# the ENTROPY and a threshold relative to each phase's starting KL, with w_0 0.5 and ratio 0.5
+# (user 2026-12-20), on Ouro-1.4B-Thinking.
+# = opd_topk32_rkl_refresh_entw03_ratio03_loopcd_1p4b_8gpu.yaml with omega 0.5 and
+#   refresh_phase_ratio 0.5 (tests/test_opd_entropy_refresh.py): same estimator (topk, 32),
+#   64 prompts x 8 rollouts.
+# LoopCD teacher (no boost_cap): log pi_T = log_softmax((1 + w) log P^(4)_a - w log P^(1)_a).
+# w (looprl_method.refresh): phase 0 uses w_0 = omega = 0.5 (the w of the frozen-anchor run
+#   tpw90n1q); the phase after a refresh uses w_m = 0.5 * min(1, H_m / H_0). H is the token mean of
+#   the last loop's FULL-vocabulary entropy on the rollouts (the compute_log_prob pass, not a
+#   top-32 quantity): H_0 its mean over steps 1-5, H_m its mean over the 5 steps that triggered the
+#   refresh. The rule shrinks w with the entropy; it does not hold the entropy drop per refresh
+#   constant and has no positive floor.
+# Refresh rule: D = the loss's own renormalised top-32 reverse KL (opd_refresh/kl_topk), summed
+#   over the response tokens of the training forward and divided by their number (one update per
+#   step: the forward still has the parameters that sampled the step). The mean of D over the
+#   latest 5 steps of the current phase below 0.5 x D at the phase's first step -> the anchor moves
+#   to the current model at the next step. At a phase's first step the anchor is the model that
+#   sampled it, so D there is the top-32 KL(anchor || teacher). The threshold is relative, so the
+#   scale of the top-32 KL needs no calibration. Each refresh writes about 5.7 GB of anchor
+#   directory and every rank reloads its teacher copy from it.
+#   0.5 is the user's value (2026-12-20): refresh once the student has closed half the distance
+#   the phase started from. Whether that happens within 100 steps is not known: on the frozen-anchor
+#   run tpw90n1q (GRPO + k2, beta 0.05, w 0.5, 100 steps, no refresh) the 5-step mean of the
+#   sampled-token k1 levelled off at 0.50 x step 1, right at this threshold; no run has logged the
+#   top-32 KL with kd_coef 1 at 64 x 8. If D levels off above 0.5 x its start, phase 0 never ends
+#   and the run is the frozen anchor with w 0.5 (w then never changes either).
+#   Report the refresh steps and every phase's w (opd_refresh/refreshes, opd_refresh/omega).
+# The 1.4B comparison group (tests/test_rltt_baseline.py MATCHED_GROUPS). No 2.6B copy.
+#
+# Objective (looprl_method.opd, estimator topk, topk 32, rl_coef 0, kd_coef 1):
+#   at every response position s of the student's own rollouts, S = the 32 most likely tokens of
+#   pi_T(.|s), p~ = P^(4)(.|s) / P^(4)(S|s) and q~ = pi_T(.|s) / pi_T(S|s) on S,
+#   loss = agg_j[ KL(p~ || q~) ]   (rltt_per_loop.topk_renormalized)
+#   The gradient reaches the student's logits on S only: its mass outside the teacher's top-32 is
+#   not penalised. Monitor opd/student_topk_mass (P^(4)(S)), opd/teacher_topk_mass (pi_T(S)) and
+#   opd/full_reverse_kl (the full-vocabulary reverse KL, not optimised here) next to
+#   opd/reverse_kl (the renormalised top-32 divergence). The reward is scored and logged
+#   (reasoning/*), never in the loss. Aggregation: seq-mean-token-mean.
+# What the worker adds (not visible here; verl 0.9.1 engine path only): every actor rank holds a
+#   frozen, unsharded float32 copy of the anchor (the initial model LOOPRL_MODEL_DIR, then each
+#   refreshed anchor; about 5.6 GB per GPU) and runs its per-loop forward in each training
+#   micro-batch; the student's forward computes the KL from the teacher's loop-1 / loop-4 hidden
+#   states chunk by chunk with checkpointing (return_opd_kd), with the phase's w. Per-step time
+#   is not comparable with GRPO / RLTT or with the sampled-token config.
+# LOOPRL_MODEL_DIR must be REBUILT with rltt_baseline.prepare_model (opd_topk, 2026-12-16;
+#   an older model directory refuses the keyword).
+# Data, lengths, optimisation, rollout, audit: identical to the other 1.4B configs (64 prompts x 8
+#   rollouts, accumulation 1, 100 steps, lr 1e-6 constant + 10% warmup, betas (0.9, 0.99), weight
+#   decay 0.1, grad clip 0.1, KL off, seed 42, temperature 1, top-p 1).
+# Launch: python -m rltt_baseline.launch --config <this file> [dot-list overrides]
+
+trainer: rltt
+
+args:  # keys = dest names of the vendor rltt_train.py argparse options
+  model_path: ${oc.env:LOOPRL_OURO_DIR}
+  use_rltt_model: true
+  rltt_model_path: ${oc.env:LOOPRL_MODEL_DIR}        # built by rltt_baseline.prepare_model (1.4B)
+  rltt_logprob_chunk_size: 2048
+  total_ut_steps: 4
+  no_lora: true
+  no_sft_checkpoint: true
+  no_gradient_checkpointing: false
+  ref_offload: true
+
+  train_file: ${oc.env:LOOPRL_TRAIN_FILE}
+  math500_test_file: ${oc.env:LOOPRL_MATH500_JSONL}
+  max_prompt_length: 2048
+  max_completion_length: 16384
+
+  # vendor loop weighting is replaced by the opd section below; this value only keeps the
+  # vendor's run name consistent with the PLC configs
+  loop_weighting: uniform
+  progressive_alpha: 1.0
+  beta: 0.0                     # KL off (verl_overrides: use_kl_loss false, kl_loss_coef 0)
+  num_generations: 8
+  num_prompts_per_batch: 64
+  temperature: 1.0
+
+  learning_rate: 1.0e-6
+  weight_decay: 0.1
+  max_grad_norm: 0.1
+  warmup_ratio: 0.1
+  lr_scheduler_type: constant
+  gradient_accumulation_steps: 1  # one optimizer update per 64-prompt step
+  num_train_epochs: 5
+  max_steps: 100
+  seed: 42
+
+  ppo_max_token_len: 32768      # >= prompt + generation (18,432)
+  log_prob_max_token_len: 32768
+  dataloader_num_workers: 4
+  use_vllm: true
+  no_vllm: false
+  vllm_gpu_memory_utilization: 0.5
+  vllm_tensor_parallel_size: 1
+  vllm_enforce_eager: false
+
+  n_gpus: 8
+  nnodes: 1
+  output_dir: ${oc.env:LOOPRL_OUTPUT_DIR}
+  save_steps: 1
+  logging_steps: 1
+
+  no_validation: true
+  skip_initial_validation: true
+  eval_steps: 5
+  val_batch_size: 64
+  val_max_new_tokens: 16384
+
+opd:
+  enabled: true
+  omega: 0.5                    # w_0: teacher log pi_T = (1 + w) log P^(4)_a - w log P^(1)_a
+  ref_loop: 1                   # reference loop of the teacher (LoopCD: the first loop)
+  estimator: topk               # KL of both distributions renormalised on the teacher's top-k
+  topk: 32                      # k: the teacher's 32 most likely tokens at each position
+  divergence: reverse           # KL(p~ || q~), the student's renormalised top-32 against the teacher's
+  rl_coef: 0.0                  # no GRPO term: the reward is logged, not in the loss
+  kd_coef: 1.0                  # the divergence term alone (no beta)
+  teacher: refresh              # anchor <- current model when the KL to the teacher stalls
+  refresh_phase_ratio: 0.5      # refresh when the latest 5-step mean of the top-32 KL < 0.5 x
+                                # its value at the phase's first step
+  refresh_window: 5             # W: steps in that mean and in the entropy means
+  omega_entropy_scaled: true    # w after a refresh = omega x min(1, H_m / H_0)
+
+loss_agg:
+  # each response averaged over its own tokens, then the mean over all responses (as the GRPO and
+  # GRPO + k2 configs)
+  mode: seq-mean-token-mean
+
+wandb:
+  enabled: true
+  mode: online                  # required (AGENTS.md); WANDB_API_KEY comes from env.local
+  project: looprl-ouro            # one wandb project for every method and size
+  entity: null
+  run_name: opd-topk32-rkl-refresh-ratio0.5-entw0.5-loopcd-1p4b
+  tags: [opd-topk32, no-reward, opd, loopcd-teacher, refresh-anchor, omega-0.5, beta-1, refresh-ratio0.5, omega-entropy-scaled,
+         ouro-1.4b-thinking, deepmath-level6]
+  notes: null
+  dir: ${args.output_dir}
+
+verl_overrides:
+  data:
+    seed: ${args.seed}          # dataloader shuffle seed; verl default null ignores args.seed
+    train_batch_size: 64        # prompts per rollout batch -> 64 x 8 = 512 rollouts
+  actor_rollout_ref:
+    model:
+      override_config:
+        # HF actor forward = the last loop, the loop vLLM samples from. With the Ouro config's
+        # early_exit_threshold 1.0, the official forward takes per token the first loop whose
+        # cumulative exit probability reaches 1.0, an earlier loop when bf16 rounds it to 1.
+        # Read only by the official forward (GRPO log-probs, RLTT's old_log_probs); the
+        # per-loop RLTT / PLC forward and vLLM never use it.
+        early_exit_threshold: null
+    rollout:
+      max_num_batched_tokens: 32768  # vLLM tokens per scheduler step; verl default 8192 is
+                                     # below max_model_len 18,432, which verl refuses with
+                                     # chunked prefill on (both vendor scripts turn it on)
+      # sampling and engine settings written out (verl 0.6.1 defaults, same for every method)
+      top_p: 1.0                     # no nucleus truncation
+      top_k: -1                      # no top-k truncation
+      do_sample: true                # sample at args.temperature, not greedy
+      ignore_eos: false              # stop at EOS
+      max_num_seqs: 1024             # vLLM concurrent sequences cap
+      dtype: bfloat16                # vLLM weights / activations
+    actor:
+      ppo_mini_batch_size: 64   # = the 64 prompts of one step -> one update per step
+      use_kl_loss: false        # KL loss disabled in every config of the comparison groups
+      kl_loss_coef: 0.0
+      optim:
+        betas: [0.9, 0.99]
+      checkpoint:
+        save_contents: [model, optimizer, extra, hf_model]
+  trainer:
+    logger: [wandb, console]
+    max_actor_ckpt_to_keep: 2  # save every step; retain the two latest actor checkpoints
+
+rollout:
+  kv_layout: full
+
+env:
+  TOKENIZERS_PARALLELISM: "false"
+
+model:
+  num_hidden_layers: 24         # Ouro-1.4B-Thinking (2.6B: 48); checked against config.json
+
+audit:
+  # Per-loop token distributions on every response token (rltt_baseline.loop_audit), written to
+  # <output_dir>/audit/step_<step>/. On in every config of the comparison groups (shared key):
+  # read-only, no extra forward (hooks the compute_log_prob pass), so the loss is unchanged; it
+  # costs an lm_head call per loop on the response tokens and about 220 bytes per token on disk
+  # before compression.
+  loop_distribution:
+    enabled: true
+    every_n_steps: 1    # audited steps: 1, 1 + n, 1 + 2n, ...
+    top_k: 5
+    save_tokens: true   # false keeps summary.json and responses.jsonl, not the per-token arrays
+    chunk_tokens: 512   # response tokens per lm_head call; lower it if the audit runs out of memory
+    loop_weights: true  # also per-token exit_pdf (n, T) and, in PLC runs, the PLC loop weights
+                        # plc_weight (n, T); 16 bytes per token each
+  advantage_tokens:
+    # Per-token policy-gradient terms on every response token (rltt_baseline.advantage_audit),
+    # written by the driver to <output_dir>/advantage_audit/step_<step>.npz from the batch that
+    # _update_actor receives: token id, GRPO advantage A, sampled-token log-prob and, with an OPD
+    # sampled-token teacher (k2 / sampled), the teacher log-prob, R = log pi_T - log P_old and
+    # coef = rl_coef * A + kd_coef * R. Read-only, the loss is unchanged; about 24 bytes per token
+    # before compression (~100 MB per step at 512 x 8k tokens). verl 0.9.1 engine path only.
+    enabled: true
+    every_n_steps: 1    # audited steps: 1, 1 + n, 1 + 2n, ...

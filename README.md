@@ -962,6 +962,8 @@ run `tpw90n1q`（commit 8d700bc，`grpo_k2_loopcd_1p4b_8gpu.yaml` + `opd.kd_coef
 | 纯 OPD（top-32 反向 KL）+ 刷新锚，同上（w₀ = 0.3、c = 0.3；阈值用 top-32 的 KL；用户 2026-12-20） | `opd_topk32_rkl_refresh_entw03_ratio03_loopcd_1p4b_8gpu.yaml` | — | 上一行改 `estimator: topk`、`topk: 32` |
 | 上面两份改成每步 32 题 × 8 条（用户 2026-12-20，先验证机制；**不在对照组里**） | `opd_sampled_refresh_entw03_ratio03_32x8_loopcd_1p4b_8gpu.yaml` / `opd_topk32_rkl_refresh_entw03_ratio03_32x8_loopcd_1p4b_8gpu.yaml` | — | 只改 `num_prompts_per_batch`、`data.train_batch_size`、`ppo_mini_batch_size` 为 32 |
 | 冻结变尖老师 | `grpo_k2_sharpened_1p4b_8gpu.yaml` | `grpo_k2_sharpened_2p6b_8gpu.yaml` | `sharpen_only: true` |
+| 纯 OPD（top-32 反向 KL）+ 刷新锚，w 按熵缩小，w₀ = 0.5、c = 0.5（用户 2026-12-20） | `opd_topk32_rkl_refresh_entw05_ratio05_loopcd_1p4b_8gpu.yaml` | — | 上一行改 `omega: 0.5`、`refresh_phase_ratio: 0.5` |
+| 上一行改成每步 32 题 × 8 条（用户 2026-12-20；**不在对照组里**） | `opd_topk32_rkl_refresh_entw05_ratio05_32x8_loopcd_1p4b_8gpu.yaml` | — | 只改 `num_prompts_per_batch`、`data.train_batch_size`、`ppo_mini_batch_size` 为 32 |
 | 冻结 w = 0 | `grpo_k2_w0_1p4b_8gpu.yaml` | — | `omega: 0.0` |
 | GRPO + clip-higher | `grpo_cliphigher_1p4b_8gpu.yaml` | — | `clip_ratio_high: 0.28`（GRPO 配置） |
 
@@ -994,6 +996,11 @@ run `tpw90n1q`（commit 8d700bc，`grpo_k2_loopcd_1p4b_8gpu.yaml` + `opd.kd_coef
     `LOOPRL_MODEL_DIR` 要用 `prepare_model` 重建（`opd_topk`）。刷新步和每个阶段的 w 要和结果一起报告。
   - 32 × 8 版本（用户 2026-12-20，先验证机制）：`opd_sampled_refresh_entw03_ratio03_32x8_loopcd_1p4b_8gpu.yaml` 和 `opd_topk32_rkl_refresh_entw03_ratio03_32x8_loopcd_1p4b_8gpu.yaml` = 上面两份只把每步题数 64 改成 32（`num_prompts_per_batch`、
     `data.train_batch_size`、`ppo_mini_batch_size`，仍是每步一次更新）、换 wandb 命名（`tests/test_opd_entropy_refresh.py` 检查）。批大小是共享键，
+  - w₀ 0.5、c 0.5 的 top-32 版本（用户 2026-12-20）：`opd_topk32_rkl_refresh_entw05_ratio05_loopcd_1p4b_8gpu.yaml` = 上面 top-32 那份只改 `omega: 0.5`、`refresh_phase_ratio: 0.5`、换 wandb 命名
+    （64 题 × 8，登记在 `MATCHED_GROUPS`，`tests/test_opd_entropy_refresh.py` 检查）。阶段 0 用 w 0.5（冻结锚 run `tpw90n1q` 的 w），D 的 5 步平均低于阶段第一步的一半就刷新，
+    之后每阶段 w_m = 0.5 · min(1, H_m / H₀)。`tpw90n1q` 的 k1 5 步平均正好停在第 1 步的 0.50，纯蒸馏下的 top-32 KL 会不会降到这条线以下没有记录；
+    降不到就不刷新，这个 run 等于 w 0.5 的冻结锚（top-32 估计）。没有 `boost_cap`。
+    32 × 8 版本 `opd_topk32_rkl_refresh_entw05_ratio05_32x8_loopcd_1p4b_8gpu.yaml` 只把每步题数 64 改成 32（同下面的 32 × 8 版本），**不登记在 `MATCHED_GROUPS`**，曲线不能和 64 × 8 逐步比较。
     所以**不登记在 `MATCHED_GROUPS`**，曲线不能和 64 × 8 的 run 逐步比较；每步 256 条，100 步共 3,200 题。token 少一半，单步 D 的噪声约大 √2 倍，
     阈值是 0.3 × 阶段第一步这一步的 D。改 64 × 8 那两份时要同步改它们。
   - wandb 多出 `opd_refresh/omega`（当前阶段的 w；调度刷新的那一步已经是下一阶段的值）、`entropy`、`entropy_initial`、

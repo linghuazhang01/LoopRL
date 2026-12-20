@@ -61,6 +61,8 @@ launcher 会强制检查 `AGENTS.md` 的规则 1、2、4（训练文件 SHA256 �
 | 1.4B：纯 OPD + 刷新锚，w 按熵比值缩小（w₀ = 0.3）、阈值 0.3 × 阶段起点 KL（`opd.omega_entropy_scaled`、`opd.refresh_phase_ratio`；采样 token 一份、top-32 反向 KL 一份；用户 2026-12-20，见下） | — | — | `opd_sampled_refresh_entw03_ratio03_loopcd_1p4b_8gpu.yaml` / `opd_topk32_rkl_refresh_entw03_ratio03_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B：上一行两份改成 32 题 × 8（**不在对照组里**：每步 256 条；用户 2026-12-20，先验证机制） | — | — | `opd_sampled_refresh_entw03_ratio03_32x8_loopcd_1p4b_8gpu.yaml` / `opd_topk32_rkl_refresh_entw03_ratio03_32x8_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B：纯 OPD（采样 token）+ 刷新锚 κ 0.025 + 有界老师（`opd.boost_cap` 1.5：老师对任何 token 不超过锚第 4 轮概率的 1.5 倍；用户 2026-12-18） | — | — | `opd_sampled_refresh_kl0025_cap15_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
+| 1.4B：同上 top-32 反向 KL 那份改成 w₀ = 0.5、c = 0.5（`opd.omega` 0.5、`opd.refresh_phase_ratio` 0.5，仍按熵缩小 w；用户 2026-12-20） | — | — | `opd_topk32_rkl_refresh_entw05_ratio05_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
+| 1.4B：上一行改成 32 题 × 8（**不在对照组里**：每步 256 条；用户 2026-12-20） | — | — | `opd_topk32_rkl_refresh_entw05_ratio05_32x8_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B：纯 OPD（采样 token）+ 在线老师 + 有界老师（纯 OPD 配置改 `teacher: online`、加 `opd.boost_cap` 1.5；用户 2026-12-18） | — | — | `opd_sampled_online_cap15_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B：纯 OPD 的三种估计 + 有界老师，每题 1 条（上界 1.5；刷新锚 κ = 0.025 三份、在线老师三份；**不在对照组里**：512 题 × 1；用户 2026-12-18） | — | — | `opd_{sampled,topk32_rkl,full_rkl}_refresh_kl0025_cap15_n1_loopcd_1p4b_8gpu.yaml` / `opd_{sampled,topk32_rkl,full_rkl}_online_cap15_n1_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B / 2.6B：冻结变尖老师（老师 ∝ (P⁽⁴⁾_base)^1.5，没有 loop-1 项） | — | — | `grpo_k2_sharpened_1p4b_8gpu.yaml` / `grpo_k2_sharpened_2p6b_8gpu.yaml`（方法段 `opd`） |
@@ -276,6 +278,12 @@ betas、weight decay、梯度裁剪、KL 系数、temperature、seed、vLLM 参�
     `prepare_model` 重建**；其他估计不传这个参数，loss 逐位不变（dry-run 的 `opd` 段多一个 `topk: null`）。三份配置
     `opd_{sampled,topk32_rkl,full_rkl}_n1_loopcd_{1p4b,2p6b}_8gpu.yaml`（每种规模三份）只差 `opd` 段（`estimator`、`topk`）和 wandb 命名，都是
     纯蒸馏、冻结老师、`seq-mean-token-mean`（`tests/test_opd_estimators.py` 检查）。纯 OPD 不需要组内基线，所以**每题 1 条**：
+    w₀ 0.5、c 0.5 的 top-32 版本（用户 2026-12-20）：`opd_topk32_rkl_refresh_entw05_ratio05_loopcd_1p4b_8gpu.yaml` = `opd_topk32_rkl_refresh_entw03_ratio03_loopcd_1p4b_8gpu.yaml` 只改 `omega: 0.5`、
+    `refresh_phase_ratio: 0.5`、换 wandb 命名（`tests/test_opd_entropy_refresh.py` 检查），64 × 8，登记在 `MATCHED_GROUPS`。阶段 0 的老师就是冻结锚 `tpw90n1q` 的 w；
+    c = 0.5 即“走完阶段起点距离的一半就刷新”，刷新后 w_m = 0.5 · min(1, H_m / H₀)。`tpw90n1q`（GRPO + k2、β 0.05）的采样 token k1 的 5 步平均正好停在第 1 步的 0.50，
+    纯蒸馏（`kd_coef` 1）下 top-32 KL 能不能降到 0.5 × 起点没有 run 记录过；降不到就一次都不刷新，等于 w 0.5 的冻结锚（top-32 估计）。没有 `boost_cap`。
+    改 entw03 的 top-32 配置时要同步改它。32 × 8 版本 `opd_topk32_rkl_refresh_entw05_ratio05_32x8_loopcd_1p4b_8gpu.yaml` = 它只把 `num_prompts_per_batch`、`data.train_batch_size`、`ppo_mini_batch_size` 从 64 改成 32、
+    换 wandb 命名（`tests/test_opd_entropy_refresh.py` 检查），**不登记在 `MATCHED_GROUPS`**；改 64 × 8 那份时要同步改它。截至 2026-12-20 两份都没有跑过训练。
     `num_generations` 1、`num_prompts_per_batch` / `data.train_batch_size` / `ppo_mini_batch_size` 512（每步 rollout 条数与
     1.4B 组相同）；`opd_sampled_n1` = `opd_sampled_loopcd_1p4b_8gpu.yaml` 只改这四个键和 wandb 命名，`opd_full_rkl_n1` 同理对应
     `opd_full_rkl_loopcd_1p4b_8gpu.yaml`。批的组成是共享键，所以这组**不登记在 `MATCHED_GROUPS`**，曲线不能和 64 × 8 的

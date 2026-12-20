@@ -29,6 +29,10 @@ TOPK_CONFIG = "opd_topk32_rkl_refresh_entw03_ratio03_loopcd_1p4b_8gpu.yaml"
 SMALL = {CONFIG: "opd_sampled_refresh_entw03_ratio03_32x8_loopcd_1p4b_8gpu.yaml",
          TOPK_CONFIG: "opd_topk32_rkl_refresh_entw03_ratio03_32x8_loopcd_1p4b_8gpu.yaml"}
 CONFIG_RULE = opd_refresh.RefreshRule(window=5, phase_ratio=0.3, omega=0.3)
+# the top-32 config with w_0 0.5 and ratio 0.5 (user 2026-12-20)
+TOPK_W05 = "opd_topk32_rkl_refresh_entw05_ratio05_loopcd_1p4b_8gpu.yaml"
+W05_RULE = opd_refresh.RefreshRule(window=5, phase_ratio=0.5, omega=0.5)
+TOPK_W05_SMALL = "opd_topk32_rkl_refresh_entw05_ratio05_32x8_loopcd_1p4b_8gpu.yaml"   # ... with 32 prompts x 8 rollouts (user 2026-12-20)
 BASE = "opd_sampled_refresh_w03_kl001_loopcd_1p4b_8gpu.yaml"
 
 
@@ -392,6 +396,41 @@ def test_topk_config_is_the_sampled_config_with_the_top32_estimator(env):
     assert cfg.wandb.run_name == "opd-topk32-rkl-refresh-ratio0.3-entw0.3-loopcd-1p4b"
 
 
+def test_topk_w05_config_is_the_topk_config_with_w_and_ratio_05(env):
+    new, base = _naming_free(TOPK_W05), _naming_free(TOPK_CONFIG)
+    assert new["opd"].pop("omega") == 0.5 and base["opd"].pop("omega") == 0.3
+    assert new["opd"].pop("refresh_phase_ratio") == 0.5
+    assert base["opd"].pop("refresh_phase_ratio") == 0.3
+    assert new == base
+    cfg = rcfg.load_config(str(paths.config_file(TOPK_W05)))
+    s = rcfg.opd_settings(cfg)
+    assert s.pure_distillation and s.refresh_teacher and s.boost_cap is None
+    assert s.omega_entropy_scaled is True
+    assert (s.omega, s.estimator, s.divergence, s.topk) == (0.5, "topk", "reverse", 32)
+    assert s.refresh_rule() == W05_RULE and s.refresh_statistic == "kl_topk_token_mean"
+    assert cfg.wandb.run_name == "opd-topk32-rkl-refresh-ratio0.5-entw0.5-loopcd-1p4b"
+
+
+def test_topk_w05_dry_run(env, capsys, monkeypatch):
+    from rltt_baseline import launch
+
+    _clean_launch_env(monkeypatch)
+    assert launch.main(["--config", str(paths.config_file(TOPK_W05)), "--dry-run"]) == 0
+    resolved = json.loads(capsys.readouterr().out)
+    ar = resolved["verl_overrides"]["actor_rollout_ref"]
+    assert ar["actor"]["opd"] == {**COEF_DEFAULTS, **SAMPLED_SECTION, "estimator": "topk",
+                                  "topk": 32, "omega": 0.5, "teacher": "refresh",
+                                  "refresh_phase_ratio": 0.5, "refresh_window": 5,
+                                  "omega_entropy_scaled": True}
+    assert ar["loss_agg"] == {"mode": "seq-mean-token-mean", "norm_len": None}
+    assert resolved["verl_overrides"]["data"]["train_batch_size"] == 64
+    policy = resolved["reference_policy"]
+    assert policy.startswith(
+        "opd teacher (refreshed anchor, KL on the teacher's top-32 tokens, renormalised): "), policy
+    assert "0.5 x its value at the phase's first step" in policy
+    assert "w of the phase after a refresh = 0.5 x min(1, H / H_0)" in policy
+
+
 @pytest.mark.parametrize("config,section,policy_start,run_name", [
     (CONFIG, SAMPLED_SECTION, "opd teacher (refreshed anchor): ",
      "opd-sampled-refresh-ratio0.3-entw0.3-loopcd-1p4b"),
@@ -449,3 +488,35 @@ def test_32x8_dry_run(env, capsys, monkeypatch, config):
     assert resolved["vendor_args"]["num_generations"] == 8
     assert ar["actor"]["opd"]["refresh_phase_ratio"] == 0.3
     assert ar["actor"]["opd"]["omega_entropy_scaled"] is True
+
+
+def test_topk_w05_32x8_config_changes_only_the_batch(env):
+    small, base = _naming_free(TOPK_W05_SMALL), _naming_free(TOPK_W05)
+    assert base["args"].pop("num_prompts_per_batch") == 64
+    assert small["args"].pop("num_prompts_per_batch") == 32
+    for cfg, prompts in ((base, 64), (small, 32)):
+        assert cfg["verl_overrides"]["data"].pop("train_batch_size") == prompts
+        actor = cfg["verl_overrides"]["actor_rollout_ref"]["actor"]
+        assert actor.pop("ppo_mini_batch_size") == prompts
+        assert cfg["args"]["num_generations"] == 8
+        assert cfg["args"]["gradient_accumulation_steps"] == 1
+    assert small == base
+    cfg = rcfg.load_config(str(paths.config_file(TOPK_W05_SMALL)))
+    assert rcfg.opd_settings(cfg).refresh_rule() == W05_RULE
+    assert cfg.wandb.run_name == "opd-topk32-rkl-refresh-ratio0.5-entw0.5-32x8-loopcd-1p4b"
+
+
+def test_topk_w05_32x8_dry_run(env, capsys, monkeypatch):
+    from rltt_baseline import launch
+
+    _clean_launch_env(monkeypatch)
+    assert launch.main(["--config", str(paths.config_file(TOPK_W05_SMALL)), "--dry-run"]) == 0
+    resolved = json.loads(capsys.readouterr().out)
+    assert resolved["verl_overrides"]["data"]["train_batch_size"] == 32
+    ar = resolved["verl_overrides"]["actor_rollout_ref"]
+    assert ar["actor"]["ppo_mini_batch_size"] == 32
+    assert resolved["vendor_args"]["num_prompts_per_batch"] == 32
+    assert resolved["vendor_args"]["num_generations"] == 8
+    opd_section = ar["actor"]["opd"]
+    assert (opd_section["omega"], opd_section["refresh_phase_ratio"]) == (0.5, 0.5)
+    assert opd_section["omega_entropy_scaled"] is True and opd_section["topk"] == 32
