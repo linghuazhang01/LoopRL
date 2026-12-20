@@ -6,16 +6,18 @@ from verl.single_controller.base.decorator import Dispatch, make_nd_compute_data
 from verl.utils import tensordict_utils as tu
 from verl.workers.engine_workers import ActorRolloutRefWorker
 
+from rltt_baseline.engine_utils import opd_teacher_on_device
 from rltt_baseline.verl09_engine import OuroTrainingWorker
 from rltt_baseline.verl09_losses import looprl_loss
 
 
-def load_frozen_teacher(model_path, student_module=None):
-    """The initial model as a frozen, unsharded float32 module on this rank's GPU (OPD full).
+def load_frozen_teacher(model_path, student_module=None, device=None):
+    """The initial model as a frozen, unsharded float32 module on this rank (OPD full / topk).
 
     Uses the student's attention implementation when it can be read, so the teacher's forward
     matches the student's numerics at step 0 (the student keeps float32 master weights under the
-    engine's bf16 autocast, as the teacher does here).
+    engine's bf16 autocast, as the teacher does here). ``device`` defaults to this rank's GPU;
+    with ``actor.fsdp_config.param_offload`` the worker keeps it on CPU outside ``update_actor``.
     """
     import torch
     from transformers import AutoModelForCausalLM
@@ -26,7 +28,9 @@ def load_frozen_teacher(model_path, student_module=None):
         model_path, trust_remote_code=True, local_files_only=True, torch_dtype=torch.float32,
         attn_implementation=attn)
     teacher.config.early_exit_threshold = None  # per-loop outputs only; never exit early
-    teacher.to(torch.device("cuda", torch.cuda.current_device()))
+    if device is None:
+        device = torch.device("cuda", torch.cuda.current_device())
+    teacher.to(device)
     teacher.eval()
     teacher.requires_grad_(False)
     return teacher
@@ -41,11 +45,25 @@ class LoopRLActorRolloutRefWorker(ActorRolloutRefWorker):
         self.looprl_settings = OmegaConf.to_container(config.looprl, resolve=True)
         self.initial_anchor = None
 
+    def _opd_teacher_offload(self) -> bool:
+        fsdp_cfg = self.config.actor.get("fsdp_config") or {}
+        return bool(getattr(self.actor.engine, "_is_offload_param", False)
+                    or fsdp_cfg.get("param_offload", False))
+
+    def _opd_teacher_rest_device(self):
+        import torch
+
+        if self._opd_teacher_offload():
+            return torch.device("cpu")
+        return torch.device("cuda", torch.cuda.current_device())
+
     @register(dispatch_mode=Dispatch.ONE_TO_ALL)
     def init_model(self):
         super().init_model()
         if self._is_actor:
             self.actor.engine.looprl_settings = self.looprl_settings
+            self.actor.engine.looprl_kl_loss_coef = float(
+                self.config.actor.get("kl_loss_coef", 0.0) or 0.0)
             if self.looprl_settings.get("audit"):
                 from rltt_baseline.verl09_audit import NativeLoopAudit
                 self.actor.engine.looprl_audit = NativeLoopAudit(
@@ -67,7 +85,8 @@ class LoopRLActorRolloutRefWorker(ActorRolloutRefWorker):
                 # states and lm_head in the same micro-batch, so every actor rank holds a frozen,
                 # unsharded float32 copy of the initial model (model.path, never a checkpoint).
                 self.actor.engine.looprl_opd_teacher_model = load_frozen_teacher(
-                    self.config.model.path, self.actor.engine.module)
+                    self.config.model.path, self.actor.engine.module,
+                    device=self._opd_teacher_rest_device())
             elif opd or (self.looprl_settings.get("method") == "plc"
                          and self.looprl_settings.get("plc", {}).get("init_kl_coef", 0.) > 0):
                 # Frozen initial model: the PLC anchor, or the OPD teacher (the base model's
@@ -108,7 +127,8 @@ class LoopRLActorRolloutRefWorker(ActorRolloutRefWorker):
         del old
         gc.collect()
         torch.cuda.empty_cache()
-        engine.looprl_opd_teacher_model = load_frozen_teacher(weights_dir, engine.module)
+        engine.looprl_opd_teacher_model = load_frozen_teacher(
+            weights_dir, engine.module, device=self._opd_teacher_rest_device())
 
     def _opd_full_teacher(self):
         return (self.looprl_settings.get("method") == "opd"
@@ -213,7 +233,8 @@ class LoopRLActorRolloutRefWorker(ActorRolloutRefWorker):
     @register(dispatch_mode=make_nd_compute_dataproto_dispatch_fn(mesh_name="actor"))
     def update_actor(self, data):
         try:
-            return super().update_actor(data)
+            with opd_teacher_on_device(self.actor.engine, self._opd_teacher_offload()):
+                return super().update_actor(data)
         finally:
             # the loop-audit shard of this step's compute_log_prob is written in the background
             # (verl09_audit); it must be complete before the driver finalizes the step

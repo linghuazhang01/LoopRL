@@ -10,6 +10,45 @@ from contextlib import contextmanager
 PER_LOOP_GRAD = {"grpo": "last", "opd": "last", "extrap": "none"}
 
 
+def per_loop_grad_mode(settings, kl_loss_coef=0.0):
+    """``grad_loops`` of ``per_loop_token_stats`` for a training forward (``verl09_engine``).
+
+    Full-vocabulary OPD (``full`` / ``topk``) differentiates ``opd_kd`` rather than
+    ``per_loop_log_probs``, so when neither ``opd.rl_coef`` nor ``actor.kl_loss_coef`` reads the
+    sampled-token log-probs, every loop's token stats run under ``no_grad`` (``"none"``).
+    """
+    settings = settings or {}
+    method = settings.get("method", "grpo")
+    if method == "opd" and not float(kl_loss_coef or 0.0):
+        opd_cfg = settings.get("opd") or {}
+        if (opd_cfg.get("estimator") in ("full", "topk")
+                and float(opd_cfg.get("rl_coef", 0.0) or 0.0) == 0.0):
+            return "none"
+    return PER_LOOP_GRAD.get(method)
+
+
+@contextmanager
+def opd_teacher_on_device(engine, offload: bool, device=None):
+    """Move ``engine.looprl_opd_teacher_model`` to ``device`` for ``update_actor`` when it rests on
+    CPU (``actor.fsdp_config.param_offload``), and back to CPU afterwards so vLLM rollout,
+    ``compute_log_prob`` and checkpoint saving do not share GPU memory with the unsharded teacher."""
+    import torch
+
+    teacher = getattr(engine, "looprl_opd_teacher_model", None)
+    if teacher is None or not offload:
+        yield
+        return
+    if device is None:
+        device = torch.device("cuda", torch.cuda.current_device())
+    teacher.to(device)
+    try:
+        yield
+    finally:
+        teacher.to("cpu")
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+
 def model_accepts(module, name):
     """Whether the wrapped causal LM's ``forward`` takes keyword ``name`` (a model directory
     built by an older ``prepare_model`` may not)."""

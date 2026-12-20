@@ -1,16 +1,18 @@
-"""Code-only speedups (2026-12-11): same values and gradients, less work (CPU)."""
+"""Code-only speedups (2026-12-11, 2026-12-20): same values and gradients, less work (CPU)."""
 
 import sys
 import threading
 import time
 import types
+from contextlib import nullcontext
 
 import pytest
 import torch
 
 from rltt_baseline import engine_utils
 from rltt_baseline import metrics as rmet
-from rltt_baseline.ouro_rltt.rltt_per_loop import per_loop_token_stats
+from rltt_baseline.ouro_rltt import rltt_per_loop
+from rltt_baseline.ouro_rltt.rltt_per_loop import opd_full_kd, per_loop_token_stats
 
 V, H, B, S, T = 13, 6, 2, 7, 4
 
@@ -103,6 +105,125 @@ def test_per_loop_grad_only_for_losses_that_read_the_last_loop():
     assert "plc" not in engine_utils.PER_LOOP_GRAD and "rltt" not in engine_utils.PER_LOOP_GRAD
 
 
+def test_per_loop_grad_mode_skips_last_loop_grad_for_pure_vocab_opd():
+    assert engine_utils.per_loop_grad_mode({"method": "grpo"}) == "last"
+    assert engine_utils.per_loop_grad_mode({"method": "plc"}) is None
+    for estimator in ("full", "topk"):
+        pure = {"method": "opd", "opd": {"estimator": estimator, "rl_coef": 0.0}}
+        assert engine_utils.per_loop_grad_mode(pure) == "none"
+        # KL penalty or RL term reads per_loop_log_probs[..., -1]: keep last-loop grad
+        assert engine_utils.per_loop_grad_mode(pure, kl_loss_coef=0.01) == "last"
+        with_rl = {"method": "opd", "opd": {"estimator": estimator, "rl_coef": 1.0}}
+        assert engine_utils.per_loop_grad_mode(with_rl) == "last"
+    for sampled in ("sampled", "k2"):
+        cfg = {"method": "opd", "opd": {"estimator": sampled, "rl_coef": 0.0}}
+        assert engine_utils.per_loop_grad_mode(cfg) == "last"
+
+
+@pytest.mark.parametrize("divergence", ["reverse", "forward"])
+@pytest.mark.parametrize("use_bf16", [False, True])
+def test_uncheckpointed_topk_opd_matches_checkpointed_and_halves_lm_head_calls(
+        monkeypatch, divergence, use_bf16):
+    chunks = -(-S // 3)
+    weights = torch.arange(1, S + 1, dtype=torch.float32)
+
+    def run(cap, online=False):
+        monkeypatch.setattr(rltt_per_loop, "MAX_UNCHECKPOINTED_TOPK", cap)
+        g = torch.Generator().manual_seed(123)
+        s_head = CountingHead(H, V, bias=False)
+        t_head = s_head if online else CountingHead(H, V, bias=False)
+        with torch.no_grad():
+            s_head.weight.copy_(torch.randn(V, H, generator=g))
+            if not online:
+                t_head.weight.copy_(torch.randn(V, H, generator=g))
+        student = torch.randn(B, S, H, generator=g, requires_grad=True)
+        t_ref = torch.randn(B, S, H, generator=g)
+        t_last = torch.randn(B, S, H, generator=g)
+        CountingHead.calls = 0
+        saved_shapes = []
+        ctx = torch.autocast("cpu", dtype=torch.bfloat16) if use_bf16 else nullcontext()
+        with torch.autograd.graph.saved_tensors_hooks(
+                lambda x: (saved_shapes.append(tuple(x.shape)), x)[1], lambda x: x):
+            with ctx:
+                out = opd_full_kd(student, t_ref, t_last, s_head, t_head, 0.5, divergence,
+                                  temperature=0.8, chunk_size=3, topk=5, boost_cap=1.5)
+        ((out["kd"] * weights).sum()).backward()
+        return out, student.grad.clone(), s_head.weight.grad.clone(), CountingHead.calls, saved_shapes
+
+    out_fast, grad_s_fast, grad_w_fast, calls_fast, saved_fast = run(1024)
+    out_ckpt, grad_s_ckpt, grad_w_ckpt, calls_ckpt, _ = run(0)
+    for key in out_ckpt:
+        assert torch.equal(out_fast[key].detach(), out_ckpt[key].detach()), key
+    assert torch.equal(grad_s_fast, grad_s_ckpt)
+    assert torch.equal(grad_w_fast, grad_w_ckpt)
+    # 1 student + 2 teacher lm_head calls per chunk, instead of 2x from checkpoint recomputation
+    assert calls_fast == 3 * chunks and calls_ckpt == 6 * chunks
+    # autograd saves only (B, chunk, k=5) and (B, chunk, H=6) tensors, never (B, chunk, V=13)
+    assert all(len(shape) < 3 or shape[-1] != V for shape in saved_fast)
+    # online teacher (teacher_lm_head is student_lm_head) keeps exact lm_head gradients under bf16
+    _, _, grad_w_online_fast, _, _ = run(1024, online=True)
+    _, _, grad_w_online_ckpt, _, _ = run(0, online=True)
+    assert torch.equal(grad_w_online_fast, grad_w_online_ckpt) and grad_w_online_fast.abs().sum() > 0
+
+
+def test_opd_teacher_on_device_moves_and_restores_on_error():
+    moves = []
+
+    class FakeTeacher:
+        def to(self, device):
+            moves.append(str(device))
+            return self
+
+    engine = types.SimpleNamespace(looprl_opd_teacher_model=FakeTeacher())
+    with engine_utils.opd_teacher_on_device(engine, offload=False, device="meta"):
+        assert moves == []
+    with pytest.raises(RuntimeError, match="boom"):
+        with engine_utils.opd_teacher_on_device(engine, offload=True, device="meta"):
+            assert moves == ["meta"]
+            raise RuntimeError("boom")
+    assert moves == ["meta", "cpu"]
+
+
+def test_refresh_trainer_mixin_reads_and_pops_actor_prefixed_kd_sums(tmp_path):
+    # verl 0.9.1 RayPPOTrainer._update_actor renames worker metrics with "actor/" before returning
+    from looprl_method.refresh import KD_SUM_METRIC, KD_TOKENS_METRIC, RefreshTrainerMixin
+
+    class BaseTrainer:
+        def _update_actor(self, *args, **kwargs):
+            return types.SimpleNamespace(meta_info={"metrics": {
+                "actor/" + KD_SUM_METRIC: [12.0],
+                "actor/" + KD_TOKENS_METRIC: [100.0],
+                "actor/loss/kd": [0.12],
+            }})
+
+    class Trainer(RefreshTrainerMixin, BaseTrainer):
+        pass
+
+    trainer = Trainer()
+    trainer.global_steps = 1
+    trainer.actor_rollout_wg = object()
+    trainer.config = types.SimpleNamespace(
+        actor_rollout_ref=types.SimpleNamespace(looprl={
+            "method": "opd",
+            "opd": {
+                "enabled": True, "omega": 0.5, "estimator": "topk", "topk": 32,
+                "teacher": "refresh", "refresh_phase_ratio": 0.5, "refresh_window": 5,
+                "omega_entropy_scaled": True,
+            },
+        }),
+        trainer=types.SimpleNamespace(default_local_dir=str(tmp_path)),
+    )
+    refresh = trainer._opd_refresh_before_old_log_prob()
+    trainer._opd_refresh_after_old_log_prob(
+        refresh, {"entropys": torch.full((2, 3), 0.4)}, torch.ones((2, 3)))
+    out = trainer._update_actor()
+    metrics = out.meta_info["metrics"]
+    assert "actor/" + KD_SUM_METRIC not in metrics and KD_SUM_METRIC not in metrics
+    assert "actor/" + KD_TOKENS_METRIC not in metrics and KD_TOKENS_METRIC not in metrics
+    assert metrics["opd_refresh/kl_topk"] == [pytest.approx(0.12)]
+    assert metrics["opd_refresh/threshold"] == [pytest.approx(0.06)]
+
+
 def test_model_accepts_reads_the_causal_lm_signature():
     class NewForCausalLM(torch.nn.Module):
         def forward(self, input_ids=None, per_loop_grad="all", **kwargs):
@@ -146,14 +267,17 @@ def test_background_writes_join_and_reraise():
 def test_deferred_hf_export_moves_only_the_weight_export(tmp_path):
     from transformers import PretrainedConfig, PreTrainedModel
 
-    class Tiny(PreTrainedModel):
-        config_class = PretrainedConfig
+    class Tiny(PretrainedConfig):
+        pass
+
+    class TinyModel(PreTrainedModel):
+        config_class = Tiny
 
         def __init__(self, config):
             super().__init__(config)
             self.w = torch.nn.Linear(2, 2)
 
-    model = Tiny(PretrainedConfig())
+    model = TinyModel(Tiny())
     original = PreTrainedModel.save_pretrained
     writes = engine_utils.BackgroundWrites()
     started = threading.Event()

@@ -12,10 +12,10 @@ from verl.workers.engine.fsdp.transformer_impl import FSDPEngineWithLMHead
 from verl.workers.engine_workers import TrainingWorker
 
 from rltt_baseline.engine_utils import (
-    PER_LOOP_GRAD,
     BackgroundWrites,
     deferred_hf_export,
     model_accepts,
+    per_loop_grad_mode,
     require_model_keywords,
 )
 
@@ -79,7 +79,7 @@ class OuroFSDPEngine(FSDPEngineWithLMHead):
                       return_exit_pdf=settings.get("loop_weighting") == "exit_pdf",
                       log_prob_labels=labels, log_prob_temperature=float(temperature),
                       use_cache=False)
-        grad_loops = PER_LOOP_GRAD.get(settings.get("method", "grpo"))
+        grad_loops = per_loop_grad_mode(settings, getattr(self, "looprl_kl_loss_coef", 0.0))
         if grad_loops is not None and not forward_only:
             if getattr(self, "_looprl_per_loop_grad", None) is None:
                 self._looprl_per_loop_grad = model_accepts(self.module, "per_loop_grad")

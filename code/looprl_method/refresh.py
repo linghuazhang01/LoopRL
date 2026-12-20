@@ -101,16 +101,27 @@ def _metric_value(value) -> float:
     return float(value)
 
 
+def _lookup_kd_metric(metrics: Mapping, name: str):
+    for key in (name, "actor/" + name):
+        if key in metrics:
+            return metrics[key]
+    return None
+
+
 def kd_token_mean_from_metrics(metrics: Mapping) -> float:
     """D_t of ``full`` / ``topk``: the summed ``opd_kd`` over the summed response tokens. Both
     metrics are aggregated the same way (a mean or a sum over ranks / micro-batches), so their
-    ratio is the token mean over the whole step."""
-    missing = [k for k in (KD_SUM_METRIC, KD_TOKENS_METRIC) if k not in metrics]
+    ratio is the token mean over the whole step. Accepts both unprefixed worker keys and verl's
+    ``actor/``-prefixed keys from ``RayPPOTrainer._update_actor``."""
+    raw_total = _lookup_kd_metric(metrics, KD_SUM_METRIC)
+    raw_tokens = _lookup_kd_metric(metrics, KD_TOKENS_METRIC)
+    missing = [name for name, val in ((KD_SUM_METRIC, raw_total), (KD_TOKENS_METRIC, raw_tokens))
+               if val is None]
     if missing:
         raise RuntimeError(f"opd.teacher=refresh: update_actor returned no {missing} (the "
                            "full / topk loss writes them)")
-    total = _metric_value(metrics[KD_SUM_METRIC])
-    tokens = _metric_value(metrics[KD_TOKENS_METRIC])
+    total = _metric_value(raw_total)
+    tokens = _metric_value(raw_tokens)
     if not tokens > 0:
         raise ValueError("no response tokens to measure the KL on")
     return total / tokens
@@ -581,6 +592,7 @@ class RefreshTrainerMixin:
             value = kd_token_mean_from_metrics(metrics)
             for key in (KD_SUM_METRIC, KD_TOKENS_METRIC):
                 metrics.pop(key, None)  # raw sums: only their ratio is meaningful
+                metrics.pop("actor/" + key, None)
             self._looprl_refresh_metrics = refresh.record(
                 self.global_steps, value, getattr(self, "_looprl_refresh_entropy", None))
             self._looprl_refresh_entropy = None

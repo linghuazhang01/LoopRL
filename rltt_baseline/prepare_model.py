@@ -69,10 +69,13 @@ def compat_base_source(official: str) -> str:
     if official.count(CHECK_INPUTS_IMPORT) != 1:
         raise ValueError("official modeling_ouro.py does not import check_model_inputs as expected")
     source = official.replace(CHECK_INPUTS_IMPORT, CHECK_INPUTS_COMPAT + MASK_COMPAT)
-    # Transformers 5 passes query length rather than a cache-position tensor.
+    # Transformers 5 passes query length rather than a cache-position tensor, and OuroConfig
+    # without an explicit pad_token_id omits the attribute instead of defaulting it to None.
     source = source.replace("query_length = cache_position.shape[0]",
                             "query_length = (cache_position if isinstance(cache_position, int) "
                             "else cache_position.shape[0])")
+    source = source.replace("self.padding_idx = config.pad_token_id",
+                            'self.padding_idx = getattr(config, "pad_token_id", None)')
     return source
 
 
@@ -132,7 +135,7 @@ def build(source: Path, out: Path, allowed_modeling_sha: set, chunk_size, checkp
     manifest = {
         "source_dir": str(source),
         "source_modeling_sha256": source_modeling_sha,
-        "base_edits": ["check_model_inputs and causal-mask/cache signature bridges (transformers 4.x/5.x)"],
+        "base_edits": ["check_model_inputs and causal-mask/cache/pad_token_id bridges (transformers 4.x/5.x)"],
         "written_sha256": {name: sha256(out / name) for name in written},
         "symlinked": linked,
         "rltt_config": {k: config[k] for k in config if k.startswith("rltt_")},

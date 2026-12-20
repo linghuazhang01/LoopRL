@@ -403,6 +403,14 @@ def extrap_token_stats(
 
 # ---------- full-vocabulary OPD (``looprl_method.opd``, estimator ``full``) ----------
 
+# For top-k <= this bound, ``topk_renormalized`` gathers from ``logits`` directly (GatherBackward0
+# saves only ``idx``, never the vocabulary-sized ``logits``) and the full-vocabulary monitoring
+# ``log_softmax`` runs under ``no_grad``, so autograd retains only (B, chunk, k) tensors (~1 MB at
+# chunk=2048, k=32) and skipping ``checkpoint`` avoids re-running the two teacher lm_heads, student
+# lm_head, four full-vocabulary log_softmaxes and top-k in backward.
+MAX_UNCHECKPOINTED_TOPK = 1024
+
+
 def opd_teacher_log_probs(teacher_ref_logits: torch.Tensor, teacher_last_logits: torch.Tensor,
                           omega: float, temperature: float = 1.0,
                           boost_cap: Optional[float] = None) -> torch.Tensor:
@@ -447,10 +455,12 @@ def _chunk_opd(student_hidden, teacher_ref_hidden, teacher_last_hidden, student_
         log_q = opd_teacher_log_probs(teacher_lm_head(teacher_ref_hidden),
                                       teacher_lm_head(teacher_last_hidden), omega, temperature,
                                       boost_cap)
+    if teacher_lm_head is student_lm_head:
+        torch.clear_autocast_cache()
     logits = student_lm_head(student_hidden).float() / temperature
-    log_p = F.log_softmax(logits, dim=-1)
     other_divergence = "reverse" if divergence == "forward" else "forward"
     if topk is None:
+        log_p = F.log_softmax(logits, dim=-1)
         kd = kd_divergence(log_p, log_q, divergence)
         with torch.no_grad():
             lp = log_p.detach()
@@ -461,7 +471,8 @@ def _chunk_opd(student_hidden, teacher_ref_hidden, teacher_last_hidden, student_
     log_p_k, log_q_k, idx = topk_renormalized(logits, log_q, topk)
     kd = kd_divergence(log_p_k, log_q_k, divergence)
     with torch.no_grad():
-        lp = log_p.detach()
+        lp = F.log_softmax(logits.detach(), dim=-1)
+        del logits
         other = kd_divergence(log_p_k.detach(), log_q_k, other_divergence)
         q_entropy = -(log_q.exp() * log_q).sum(-1)
         top1_agree = (lp.argmax(-1) == log_q.argmax(-1)).float()
@@ -499,7 +510,8 @@ def opd_full_kd(
         teacher_ref_hidden, teacher_last_hidden: (B, S, H) normed hidden states of the frozen
             model's reference and last loops (no gradient flows into them).
         chunk_size: positions per chunk along S; ``None`` or <= 0 means one chunk. With grad each
-            chunk is checkpointed (the vocabulary-sized tensors are recomputed in backward).
+            full-vocabulary chunk is checkpointed (the vocabulary-sized tensors are recomputed in
+            backward); small ``topk`` chunks keep only ``(B, chunk, k)`` tensors and run once.
 
         topk: None (default) for the full vocabulary; an integer k restricts both distributions
             to the teacher's k most likely tokens at each position and renormalises them there
@@ -531,12 +543,14 @@ def opd_full_kd(
     if topk is not None:
         names += OPD_TOPK_STATS
     parts = {name: [] for name in names}
+    k = None if topk is None else int(topk)
+    use_ckpt = (torch.is_grad_enabled() and student_hidden.requires_grad
+                and (k is None or k > MAX_UNCHECKPOINTED_TOPK))
     for start in range(0, seq_len, step):
         args = (student_hidden[:, start:start + step], teacher_ref_hidden[:, start:start + step],
                 teacher_last_hidden[:, start:start + step], student_lm_head, teacher_lm_head,
-                temperature, float(omega), divergence, None if topk is None else int(topk),
-                boost_cap)
-        if torch.is_grad_enabled() and args[0].requires_grad:
+                temperature, float(omega), divergence, k, boost_cap)
+        if use_ckpt:
             out = checkpoint(_chunk_opd, *args, use_reentrant=False)
         else:
             out = _chunk_opd(*args)
