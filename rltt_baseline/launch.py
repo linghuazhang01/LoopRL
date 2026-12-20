@@ -43,7 +43,10 @@ What this adds around the vendor script (whose files are not modified; located b
 15. a row-normalized ``loss_agg.mode`` (``rltt_baseline.loss_agg``) passes the section as
     ``actor_rollout_ref.loss_agg``; PLC applies it in ``PLCActor``, GRPO through
     ``LoopRLGRPOActorRolloutRefWorker`` (``RowAggPPOActor``). Not available for the vendor RLTT
-    loss (``add_loss_agg_overrides`` refuses it).
+    loss (``add_loss_agg_overrides`` refuses it). ``global-token-mean`` divides by verl 0.9.1's
+    all-rank token count of the update mini-batch: it needs one update per step (the dry-run
+    refuses otherwise) and the verl 0.9.1 engine path (a verl 0.6.1 launch stops after the
+    dry-run).
 16. ``extrap.enabled`` (RLTT trainer, not with PLC) trains the extrapolated LoopCD policy with
     on-policy GRPO (``rltt_baseline.extrap``) through ``ExtrapActorRolloutRefWorker``, and makes
     the vLLM rollout sample from that policy (``config.add_extrap_overrides``).
@@ -365,6 +368,10 @@ def main(argv=None) -> int:
         if opd.enabled:
             raise SystemExit("opd.enabled is implemented only on the verl 0.9.1 engine path "
                              f"(installed verl: {runtime['installed']['verl']})")
+        if agg.global_tokens:
+            raise SystemExit("loss_agg.mode=global-token-mean needs verl 0.9.1's global token "
+                             "count (batch_num_tokens); it is implemented only on the verl 0.9.1 "
+                             f"engine path (installed verl: {runtime['installed']['verl']})")
         require_legacy_trainer(runtime)
         if advantage_audit:
             print("warning: audit.advantage_tokens is written by the verl 0.9.1 driver only; "

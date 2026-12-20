@@ -251,14 +251,14 @@ def test_group_configs_differ_only_in_the_estimator(env, size, estimator):
     group = N1_GROUPS[size]
     new, ref = _naming_free(group[estimator]), _naming_free(group["sampled"])
     new_opd, ref_opd = new.pop("opd"), ref.pop("opd")
-    assert new == ref  # loss_agg included: seq-mean-token-mean in all three
+    assert new == ref  # loss_agg included: global-token-mean in all (user 2026-12-20)
     assert ref_opd == {**OPD_SECTION, "estimator": "sampled"}
     extra = {"topk": 32} if estimator == "topk" else {}
     assert new_opd == {**OPD_SECTION, "estimator": estimator, **extra}
     cfg = rcfg.load_config(str(paths.config_file(group[estimator])))
     s = rcfg.opd_settings(cfg)
     assert s.pure_distillation and s.teacher == "frozen" and s.divergence == "reverse"
-    assert rcfg.loss_agg_settings(cfg).mode == "seq-mean-token-mean"
+    assert rcfg.loss_agg_settings(cfg).mode == "global-token-mean"
     form = {"sampled": "sampled", "topk": "topk32-rkl", "full": "full-rkl"}[estimator]
     assert cfg.wandb.run_name == f"opd-{form}-n1-loopcd-w0.5-{SIZES[size]}"
     assert cfg.model.num_hidden_layers == LAYERS[size]
@@ -329,7 +329,7 @@ def test_group_dry_runs(env, capsys, monkeypatch, size, estimator, status):
     prompts = N1_PROMPTS[size]
     assert ar["actor"]["ppo_mini_batch_size"] == prompts
     assert resolved["verl_overrides"]["data"]["train_batch_size"] == prompts
-    assert ar["loss_agg"] == {"mode": "seq-mean-token-mean", "norm_len": None}
+    assert ar["loss_agg"] == {"mode": "global-token-mean", "norm_len": None}
     assert "engine_kwargs" not in ar["rollout"]  # ordinary last-loop rollout
     vendor = resolved["vendor_args"]
     assert vendor["num_generations"] == 1 and vendor["num_prompts_per_batch"] == prompts

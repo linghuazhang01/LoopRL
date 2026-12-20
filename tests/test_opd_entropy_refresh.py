@@ -425,7 +425,7 @@ def test_topk_w05_dry_run(env, capsys, monkeypatch):
                                   "topk": 32, "omega": 0.5, "teacher": "refresh",
                                   "refresh_phase_ratio": 0.5, "refresh_window": 5,
                                   "omega_entropy_scaled": True}
-    assert ar["loss_agg"] == {"mode": "seq-mean-token-mean", "norm_len": None}
+    assert ar["loss_agg"] == {"mode": "global-token-mean", "norm_len": None}
     assert resolved["verl_overrides"]["data"]["train_batch_size"] == 64
     policy = resolved["reference_policy"]
     assert policy.startswith(
@@ -451,7 +451,7 @@ def test_dry_run(env, capsys, monkeypatch, config, section, policy_start, run_na
     assert ar["actor"]["opd"] == {**COEF_DEFAULTS, **section, "omega": 0.3, "teacher": "refresh",
                                   "refresh_phase_ratio": 0.3, "refresh_window": 5,
                                   "omega_entropy_scaled": True}
-    assert ar["loss_agg"] == {"mode": "seq-mean-token-mean", "norm_len": None}
+    assert ar["loss_agg"] == {"mode": "global-token-mean", "norm_len": None}
     policy = resolved["reference_policy"]
     assert policy.startswith(policy_start), policy
     assert "0.3 x its value at the phase's first step" in policy

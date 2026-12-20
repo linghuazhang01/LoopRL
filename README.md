@@ -165,6 +165,7 @@ verl 0.6.1 的 `token-mean` 在每个 micro-batch 内部按 token 平均，再�
 | `token-mean`（默认） | — | verl 原样，micro-batch 内 token 平均 | RLTT（原作 loss 写死在 `third_party`，不能改） |
 | `drgrpo` | `norm_len`（M） | `Σ_i S_i / (总条数 · M)`，Dr. GRPO | 所有 PLC 配置，`norm_len: 16384` |
 | `seq-mean-token-mean` | 该回答自己的长度 `L_i` | `Σ_i (S_i / L_i) / 总条数`，每条回答先按自己的 token 平均，再对回答平均（原始 GRPO） | 两份 GRPO 配置 |
+| `global-token-mean` | `T / G`（T：这次更新所有卡的回答 token 总数，G：条数） | `Σ_i S_i / T`，每个 token 权重 1/T | 所有纯 OPD 配置（用户 2026-12-20；只在 verl 0.9.1 路径，要求每步一次更新） |
 
 `seq-mean-token-mean` 就是 DeepSeekMath 里 GRPO 的 `1/G Σ_i 1/|o_i| Σ_t`；Dr. GRPO 指出它有长度偏差
 （长的错误回答每个 token 受的惩罚更小）。GRPO 不直接用 verl 的同名 `loss_agg_mode`，是因为 driver 的
@@ -174,6 +175,13 @@ verl 0.6.1 的 `token-mean` 在每个 micro-batch 内部按 token 平均，再�
 按新的聚合计算，数值量级与以前不同（`drgrpo` 约小 `平均长度/16384` 倍）。新指标
 `loss_agg/row_div_mean` 是每个 micro-batch 的平均除数。`tests/test_loss_agg.py` 模拟 verl 的切分和
 跨卡平均，检查两种模式的每 token 梯度与闭式解一致、与切分无关。
+
+`global-token-mean` 的除数取决于整个 mini-batch，不能从 micro-batch 自己的 mask 算：T 用 verl 0.9.1
+`FSDPEngine.forward_backward_batch` 在切 micro-batch 之前跨卡 all-reduce 的 `batch_num_tokens`（`loss_mask` 的和，
+`loss_mask` 就是 `response_mask`），G 用 `global_batch_size`。一个 micro-batch 反传 `dp · Σ_{该块} S_i / T`（与 verl 自己的
+`sum / batch_num_tokens * dp_size` 相同），各块相加、FSDP 跨卡平均后正好是 `Σ_i S_i / T`。纯 OPD 和 GRPO + OPD 的
+各项共用这个除数。verl 0.6.1 的 worker 没有全局 token 数，launcher 拒绝在 verl 0.6.1 上启动；每步不止一次更新时
+dry-run 就拒绝。缺 `batch_num_tokens` 时 loss 直接报错。
 
 ### GRPO 8 卡配置要点（`configs/grpo_baseline_8gpu.yaml`）
 
@@ -800,10 +808,10 @@ python -m rltt_baseline.launch --config configs/extrap_grpo_loopcd_1p4b_8gpu.yam
   默认值下 loss 与原 OPD 逐位相同。`grpo_k2_loopcd_1p4b_8gpu.yaml`（用户 2026-11-23 要求）：`estimator: k2`、
   `rl_coef: 1`、`kd_coef: 0.01`，即 KDRL（arXiv 2506.02208）的 J_GRPO − β·k2，老师换成 base 的 LoopCD；
   β 为常数，没有实现 KDRL 的退火。
-- 聚合：`opd_loopcd_1p4b_8gpu.yaml`（sampled）用 `loss_agg: drgrpo, norm_len 16384`，每个 token 权重相同，
-  对应整条回答的反向 KL。两份全词表配置用 `seq-mean-token-mean`（2026-11-23 起；LoopOPD 的归一化，
-  每条回答先在自己的 token 上平均、再对回答平均；此前是 `drgrpo`）。GRPO + k2 配置也用
-  `seq-mean-token-mean`，两项都先在每条回答内平均、再对回答平均。
+- 聚合（用户 2026-12-20）：所有纯 OPD 配置（`rl_coef` 0，37 份）用 `loss_agg: global-token-mean`：整步 Σ token loss ÷
+  所有卡的回答 token 总数，每个 token 权重相同。GRPO + k2 配置仍用 `seq-mean-token-mean`（两项都先在每条回答内平均、
+  再对回答平均）。之前：`opd_loopcd_1p4b_8gpu.yaml` 是 `drgrpo, norm_len 16384`，其余纯 OPD 配置是 `seq-mean-token-mean`
+  （全词表配置 2026-11-23 起按 LoopOPD 的归一化；再之前是 `drgrpo`）。2026-12-20 之前的纯 OPD run 是旧聚合方式。
 - 代码：`code/looprl_method/opd.py`（设置、loss、监控），全词表 KL 在 `rltt_per_loop.opd_full_kd`。verl 0.9 路径：
   - `sampled`：
     - `verl09_workers.py`：加载 CPU offload 的冻结老师引擎，复用 PLC 锚定项的代码；
@@ -858,12 +866,12 @@ Wang et al.（arXiv 2610.10623）的两种无奖励跨轮蒸馏，用户 2026-12
 
 | | rollout | 学生 | 老师 | loss |
 |---|---|---|---|---|
-| LoopOPD（算法 1，式 9） | 第 2 轮采样 | 第 2 轮 | **冻结初始模型**的第 4 轮 | 全词表反向 KL，每条回答内平均、再对回答平均 |
+| LoopOPD（算法 1，式 9） | 第 2 轮采样 | 第 2 轮 | **冻结初始模型**的第 4 轮 | 全词表反向 KL，整步所有回答 token 平均（`global-token-mean`，用户 2026-12-20；论文式 9 和之前是每条回答内平均、再对回答平均） |
 | D-LoopOPD（算法 2，式 11） | 第 2 轮采样 | 第 2 轮 | **当前模型**的第 4 轮（stop-gradient） | 同上 |
 
 - 两份配置只差 `opd.teacher`（`frozen` / `online`）和 wandb 命名；与 `opd_full_rkl_loopcd_1p4b_8gpu.yaml` 只差 `opd` 段。
 - 共享参数用我们 1.4B 组的（64 题 × 8、lr 1e-6、weight decay 0.1、生成 16,384 token、100 步、训练集 14,684 条），
-  不是论文 Table 7 的（Ouro-2.6B、32 题 × 8、weight decay 0.01、31,744 token）。
+  不是论文 Table 7 的（Ouro-2.6B、32 题 × 8、weight decay 0.01、31,744 token）；聚合也不是论文式 9 的逐回答平均（见上表）。
 - launcher 把 vLLM rollout 引擎的 `hf_overrides.total_ut_steps` 设成 2，让它从第 2 轮解码；训练的模型仍是 4 轮。
   `reasoning/*` 因此是第 2 轮 rollout 的指标，不能和其他方法的训练曲线直接比。
 - `LOOPRL_MODEL_DIR` 要用 `prepare_model` 重建（新的前向关键字 `opd_student_loop`）。LoopOPD 每张卡多持有一份冻结的
@@ -885,7 +893,7 @@ bash scripts/run_train.sh configs/d_loopopd_1p4b_8gpu.yaml
   log π_T = sg[log_softmax((1+w)·log P⁽⁴⁾_θ − w·log P⁽¹⁾_θ)]，取自学生训练前向自己的第 1、4 轮隐状态
   （隐状态 detach，老师那次 lm_head 在 no_grad 下算），梯度只经过学生的 log P⁽⁴⁾。每步一次更新，
   训练前向的参数就是 rollout 参数，所以老师是每一步 rollout 策略的外推分布。
-- loss 与全词表反向 KL 配置相同：mean_i mean_j[KL(P⁽⁴⁾ ‖ π_T)]，`seq-mean-token-mean`，奖励不进入目标。
+- loss 与全词表反向 KL 配置相同：Σ_ij KL(P⁽⁴⁾ ‖ π_T) ÷ 回答 token 总数，`global-token-mean`（2026-12-20 前是 `seq-mean-token-mean`），奖励不进入目标。
 - 不加载冻结老师、不多跑前向（比 frozen 老师省约 5.6 GB / 卡和一次逐轮前向）；老师的 logits 来自 bf16
   autocast 的前向（frozen 老师是 float32 副本）。dry-run 的 `reference_policy` 以
   `opd teacher (online, full vocabulary)` 开头。
@@ -917,7 +925,7 @@ python -m rltt_baseline.launch --config configs/grpo_k2_online_loopcd_1p4b_8gpu.
 
 #### 纯 OPD 的三种估计，每题 1 条，1.4B / 2.6B（用户 2026-12-16；k2 版 2026-12-18 删除）
 
-同一个老师（冻结 base 的 LoopCD，w = 0.5，参照轮 1）、同一个学生（第 4 轮）、同一种聚合（`seq-mean-token-mean`）、
+同一个老师（冻结 base 的 LoopCD，w = 0.5，参照轮 1）、同一个学生（第 4 轮）、同一种聚合（`global-token-mean`，2026-12-20 前是 `seq-mean-token-mean`）、
 没有奖励项（`rl_coef: 0`、`kd_coef: 1`），只差 `opd.estimator`（`tests/test_opd_estimators.py` 检查）：
 
 | 估计 | 配置（`_1p4b` / `_2p6b`） | 每个回答位置上的项 |
@@ -953,6 +961,8 @@ run `tpw90n1q`（commit 8d700bc，`grpo_k2_loopcd_1p4b_8gpu.yaml` + `opd.kd_coef
 |---|---|---|---|
 | Ours，冻结锚 | `grpo_k2_loopcd_beta005_1p4b_8gpu.yaml` | `grpo_k2_loopcd_beta005_2p6b_8gpu.yaml` | — |
 | 纯 OPD（sampled，没有奖励、没有 β；用户 2026-12-18 替换删掉的纯 k2 配置） | `opd_sampled_loopcd_1p4b_8gpu.yaml` | — | `estimator: sampled`、`rl_coef: 0.0`、`kd_coef: 1.0` |
+| 纯 OPD（sampled）冻结锚、w = 1.0（w = 0.5 的版本是上一行；用户 2026-12-20） | `opd_sampled_w1_loopcd_1p4b_8gpu.yaml` | — | 纯 OPD 改 `omega: 1.0` |
+| 上两行改成 32 题 × 8（快速验证，不在对照组里；用户 2026-12-20） | `opd_sampled_32x8_loopcd_1p4b_8gpu.yaml` / `opd_sampled_w1_32x8_loopcd_1p4b_8gpu.yaml` | — | `num_prompts_per_batch`、`data.train_batch_size`、`ppo_mini_batch_size` 32 |
 | Ours，刷新锚（主方法），固定阈值 | `grpo_k2_refresh_kl003_loopcd_1p4b_8gpu.yaml` | `grpo_k2_refresh_kl003_loopcd_2p6b_8gpu.yaml` | `teacher: refresh`、`refresh_threshold: 0.03`、`refresh_window: 5` |
 | Ours，刷新锚（主方法），相对阈值 | `grpo_k2_refresh_init07_loopcd_1p4b_8gpu.yaml` | `grpo_k2_refresh_init07_loopcd_2p6b_8gpu.yaml` | `teacher: refresh`、`refresh_ratio: 0.7`、`refresh_window: 5` |
 | Ours，刷新锚，固定阈值 0.025（用户 2026-12-06） | `grpo_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml` | — | `teacher: refresh`、`refresh_threshold: 0.025`、`refresh_window: 5` |
@@ -960,10 +970,10 @@ run `tpw90n1q`（commit 8d700bc，`grpo_k2_loopcd_1p4b_8gpu.yaml` + `opd.kd_coef
 | 纯 OPD（sampled）+ 刷新锚，w = 0.3、固定阈值 0.01（用户 2026-12-18） | `opd_sampled_refresh_w03_kl001_loopcd_1p4b_8gpu.yaml` | — | 纯 OPD 加 `omega: 0.3`、`teacher: refresh`、`refresh_threshold: 0.01`、`refresh_window: 5` |
 | 纯 OPD（sampled）+ 刷新锚，w 按熵比值缩小（w₀ = 0.3）、阈值 0.3 × 阶段起点 KL（用户 2026-12-20） | `opd_sampled_refresh_entw03_ratio03_loopcd_1p4b_8gpu.yaml` | — | 上一行把 `refresh_threshold: 0.01` 换成 `refresh_phase_ratio: 0.3`，加 `omega_entropy_scaled: true` |
 | 纯 OPD（top-32 反向 KL）+ 刷新锚，同上（w₀ = 0.3、c = 0.3；阈值用 top-32 的 KL；用户 2026-12-20） | `opd_topk32_rkl_refresh_entw03_ratio03_loopcd_1p4b_8gpu.yaml` | — | 上一行改 `estimator: topk`、`topk: 32` |
-| 上面两份改成每步 32 题 × 8 条（用户 2026-12-20，先验证机制；**不在对照组里**） | `opd_sampled_refresh_entw03_ratio03_32x8_loopcd_1p4b_8gpu.yaml` / `opd_topk32_rkl_refresh_entw03_ratio03_32x8_loopcd_1p4b_8gpu.yaml` | — | 只改 `num_prompts_per_batch`、`data.train_batch_size`、`ppo_mini_batch_size` 为 32 |
-| 冻结变尖老师 | `grpo_k2_sharpened_1p4b_8gpu.yaml` | `grpo_k2_sharpened_2p6b_8gpu.yaml` | `sharpen_only: true` |
 | 纯 OPD（top-32 反向 KL）+ 刷新锚，w 按熵缩小，w₀ = 0.5、c = 0.5（用户 2026-12-20） | `opd_topk32_rkl_refresh_entw05_ratio05_loopcd_1p4b_8gpu.yaml` | — | 上一行改 `omega: 0.5`、`refresh_phase_ratio: 0.5` |
 | 上一行改成每步 32 题 × 8 条（用户 2026-12-20；**不在对照组里**） | `opd_topk32_rkl_refresh_entw05_ratio05_32x8_loopcd_1p4b_8gpu.yaml` | — | 只改 `num_prompts_per_batch`、`data.train_batch_size`、`ppo_mini_batch_size` 为 32 |
+| 上面两份改成每步 32 题 × 8 条（用户 2026-12-20，先验证机制；**不在对照组里**） | `opd_sampled_refresh_entw03_ratio03_32x8_loopcd_1p4b_8gpu.yaml` / `opd_topk32_rkl_refresh_entw03_ratio03_32x8_loopcd_1p4b_8gpu.yaml` | — | 只改 `num_prompts_per_batch`、`data.train_batch_size`、`ppo_mini_batch_size` 为 32 |
+| 冻结变尖老师 | `grpo_k2_sharpened_1p4b_8gpu.yaml` | `grpo_k2_sharpened_2p6b_8gpu.yaml` | `sharpen_only: true` |
 | 冻结 w = 0 | `grpo_k2_w0_1p4b_8gpu.yaml` | — | `omega: 0.0` |
 | GRPO + clip-higher | `grpo_cliphigher_1p4b_8gpu.yaml` | — | `clip_ratio_high: 0.28`（GRPO 配置） |
 
@@ -994,13 +1004,13 @@ run `tpw90n1q`（commit 8d700bc，`grpo_k2_loopcd_1p4b_8gpu.yaml` + `opd.kd_coef
     c = 0.3 即“学生走完阶段起点距离的 70% 才刷新”。100 步内能不能走到没有把握：run `de281692`（采样 token、固定 w 0.3）在它自己的规则刷新前，5 步平均只降到起点 k1 的 0.57–0.62，单步最低 0.44；冻结锚 run `tpw90n1q`（w 0.5、100 步、不刷新）的 5 步平均停在第 1 步的 0.50。D 若停在 0.3 × 起点之上，阶段 0 就不结束，这个 run 等于 w 0.3 的冻结锚（w 也不会变）。top-32 的 KL 在 w = 0.3 下没有 run 记录过，阶段长度未知；
     阈值是相对的，所以它的量级不用标定。top-k 那份每卡持有不分片的老师（约 5.6 GB），每次刷新从锚目录重新加载，
     `LOOPRL_MODEL_DIR` 要用 `prepare_model` 重建（`opd_topk`）。刷新步和每个阶段的 w 要和结果一起报告。
-  - 32 × 8 版本（用户 2026-12-20，先验证机制）：`opd_sampled_refresh_entw03_ratio03_32x8_loopcd_1p4b_8gpu.yaml` 和 `opd_topk32_rkl_refresh_entw03_ratio03_32x8_loopcd_1p4b_8gpu.yaml` = 上面两份只把每步题数 64 改成 32（`num_prompts_per_batch`、
-    `data.train_batch_size`、`ppo_mini_batch_size`，仍是每步一次更新）、换 wandb 命名（`tests/test_opd_entropy_refresh.py` 检查）。批大小是共享键，
   - w₀ 0.5、c 0.5 的 top-32 版本（用户 2026-12-20）：`opd_topk32_rkl_refresh_entw05_ratio05_loopcd_1p4b_8gpu.yaml` = 上面 top-32 那份只改 `omega: 0.5`、`refresh_phase_ratio: 0.5`、换 wandb 命名
     （64 题 × 8，登记在 `MATCHED_GROUPS`，`tests/test_opd_entropy_refresh.py` 检查）。阶段 0 用 w 0.5（冻结锚 run `tpw90n1q` 的 w），D 的 5 步平均低于阶段第一步的一半就刷新，
     之后每阶段 w_m = 0.5 · min(1, H_m / H₀)。`tpw90n1q` 的 k1 5 步平均正好停在第 1 步的 0.50，纯蒸馏下的 top-32 KL 会不会降到这条线以下没有记录；
     降不到就不刷新，这个 run 等于 w 0.5 的冻结锚（top-32 估计）。没有 `boost_cap`。
     32 × 8 版本 `opd_topk32_rkl_refresh_entw05_ratio05_32x8_loopcd_1p4b_8gpu.yaml` 只把每步题数 64 改成 32（同下面的 32 × 8 版本），**不登记在 `MATCHED_GROUPS`**，曲线不能和 64 × 8 逐步比较。
+  - 32 × 8 版本（用户 2026-12-20，先验证机制）：`opd_sampled_refresh_entw03_ratio03_32x8_loopcd_1p4b_8gpu.yaml` 和 `opd_topk32_rkl_refresh_entw03_ratio03_32x8_loopcd_1p4b_8gpu.yaml` = 上面两份只把每步题数 64 改成 32（`num_prompts_per_batch`、
+    `data.train_batch_size`、`ppo_mini_batch_size`，仍是每步一次更新）、换 wandb 命名（`tests/test_opd_entropy_refresh.py` 检查）。批大小是共享键，
     所以**不登记在 `MATCHED_GROUPS`**，曲线不能和 64 × 8 的 run 逐步比较；每步 256 条，100 步共 3,200 题。token 少一半，单步 D 的噪声约大 √2 倍，
     阈值是 0.3 × 阶段第一步这一步的 D。改 64 × 8 那两份时要同步改它们。
   - wandb 多出 `opd_refresh/omega`（当前阶段的 w；调度刷新的那一步已经是下一阶段的值）、`entropy`、`entropy_initial`、

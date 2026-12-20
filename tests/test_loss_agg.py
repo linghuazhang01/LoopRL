@@ -28,9 +28,9 @@ PLC_CONFIGS = ("plc_grpo_loopaux_1p4b_8gpu.yaml", "plc_grpo_loopaux_nokl_1p4b_8g
                "plc_grpo_loopaux_nocap_refkl_1p4b_8gpu.yaml")
 RLTT_CONFIGS = ("rltt_baseline_1p4b_8gpu.yaml", "rltt_baseline.yaml",
                 "rltt_paper_1p4b_8gpu.yaml")
-# OPD: Dr. GRPO like PLC (every token weighs the same: the sequence-level reverse KL)
+# OPD (sampled tokens, 2026-11-22; drgrpo until 2026-12-20)
 OPD_CONFIGS = ("opd_loopcd_1p4b_8gpu.yaml",)
-# full-vocabulary OPD: LoopOPD's per-response normalisation (user, 2026-11-23)
+# full-vocabulary OPD (LoopOPD's per-response normalisation from 2026-11-23 to 2026-12-20)
 OPD_FULL_CONFIGS = ("opd_full_rkl_loopcd_1p4b_8gpu.yaml", "opd_full_fkl_loopcd_1p4b_8gpu.yaml",
                     "elpo_online_rkl_loopcd_1p4b_8gpu.yaml",
                     "loopopd_1p4b_8gpu.yaml", "d_loopopd_1p4b_8gpu.yaml")
@@ -48,9 +48,11 @@ GRPO_K2_CONFIGS = ("grpo_k2_loopcd_1p4b_8gpu.yaml", "grpo_k2_online_loopcd_1p4b_
                    "grpo_k2_refresh_kl003_loopcd_2p6b_8gpu.yaml",
                    "grpo_k2_refresh_init07_loopcd_2p6b_8gpu.yaml",
                    "grpo_k2_sharpened_2p6b_8gpu.yaml")
-# pure OPD with the sampled-token estimator at 64 x 8 (no reward): the same aggregation as the
-# GRPO + k2 configs (the pure-k2 configs were removed as duplicates, user 2026-12-18)
+# pure OPD with the sampled-token estimator at 64 x 8 (no reward; seq-mean-token-mean until
+# 2026-12-20; the pure-k2 configs were removed as duplicates, user 2026-12-18)
 OPD_PURE_CONFIGS = ("opd_sampled_loopcd_1p4b_8gpu.yaml",  # pure OPD, sampled (user 2026-12-18)
+                  # frozen anchor, w 1.0 (user 2026-12-20)
+                  "opd_sampled_w1_loopcd_1p4b_8gpu.yaml",
                   "opd_sampled_refresh_w03_kl001_loopcd_1p4b_8gpu.yaml",
                   # w scaled by the entropy, threshold relative to the phase start (2026-12-20)
                   "opd_sampled_refresh_entw03_ratio03_loopcd_1p4b_8gpu.yaml",
@@ -324,8 +326,7 @@ def test_rltt_loss_terms_use_the_vendor_scale():
 
 # ---------- configs ----------
 
-@pytest.mark.parametrize("name", GRPO_CONFIGS + EXTRAP_CONFIGS + GRPO_K2_CONFIGS + OPD_FULL_CONFIGS
-                         + OPD_PURE_CONFIGS)
+@pytest.mark.parametrize("name", GRPO_CONFIGS + EXTRAP_CONFIGS + GRPO_K2_CONFIGS)
 def test_grpo_configs_use_the_per_response_mean(env, name):
     cfg = rcfg.load_config(str(paths.config_file(name)))
     assert rcfg.loss_agg_settings(cfg) == SEQ
@@ -334,7 +335,7 @@ def test_grpo_configs_use_the_per_response_mean(env, name):
                                                           "norm_len": None}
 
 
-@pytest.mark.parametrize("name", PLC_CONFIGS + OPD_CONFIGS)
+@pytest.mark.parametrize("name", PLC_CONFIGS)
 def test_plc_configs_use_drgrpo_with_m_16384(env, name):
     cfg = rcfg.load_config(str(paths.config_file(name)))
     assert rcfg.loss_agg_settings(cfg) == DRGRPO
@@ -375,7 +376,7 @@ def test_unknown_loss_agg_key_is_refused(env):
     (GRPO_CONFIGS[0], {"mode": "seq-mean-token-mean", "norm_len": None}),
     ("plc_grpo_loopkd_1p4b_8gpu.yaml", {"mode": "drgrpo", "norm_len": 16384}),
     (EXTRAP_CONFIGS[0], {"mode": "seq-mean-token-mean", "norm_len": None}),
-    (OPD_CONFIGS[0], {"mode": "drgrpo", "norm_len": 16384}),
+    (OPD_CONFIGS[0], {"mode": "global-token-mean", "norm_len": None}),
     (GRPO_K2_CONFIGS[0], {"mode": "seq-mean-token-mean", "norm_len": None}),
 ])
 def test_dry_run_passes_loss_agg_to_the_workers(env, capsys, monkeypatch, name, expected):
@@ -397,3 +398,185 @@ def test_dry_run_passes_loss_agg_to_the_workers(env, capsys, monkeypatch, name, 
 def test_config_sections_are_documented():
     assert "loss_agg" in rcfg.SECTIONS and "loss_agg" in rcfg.DICT_SECTIONS
     assert "``loss_agg``" in rcfg.__doc__
+
+
+# ---------- global-token-mean (user 2026-12-20; verl 0.9.1 engine path) ----------
+
+GLOBAL = LossAggSettings(mode="global-token-mean")
+GLOBAL_CONFIG = "opd_topk32_rkl_refresh_entw05_ratio05_loopcd_1p4b_8gpu.yaml"
+GLOBAL_OVERRIDE = "loss_agg.mode=global-token-mean"
+
+
+def test_global_token_mean_settings_and_divisor():
+    assert LossAggSettings.from_mapping({"mode": "global-token-mean"}) == GLOBAL
+    assert GLOBAL.row_normalized and GLOBAL.global_tokens
+    assert not (SEQ.global_tokens or DRGRPO.global_tokens or LossAggSettings().global_tokens)
+    with pytest.raises(ValueError, match="only applies"):
+        LossAggSettings.from_mapping({"mode": "global-token-mean", "norm_len": 16384})
+    # d_i = T / G for every row, whatever the row's own length
+    d = loss_agg.row_divisors(GLOBAL, _mask([3, 1, 5]), step_tokens=900.0, step_rows=12)
+    assert d.tolist() == [75.0] * 3
+    with pytest.raises(ValueError, match="needs the mini-batch's token count"):
+        loss_agg.row_divisors(GLOBAL, _mask([3]))
+    with pytest.raises(ValueError, match="positive"):
+        loss_agg.row_divisors(GLOBAL, _mask([3]), step_tokens=0, step_rows=12)
+    # the per-response modes refuse a global token count
+    with pytest.raises(ValueError, match="global-token-mean only"):
+        loss_agg.row_divisors(SEQ, _mask([3]), step_tokens=900.0, step_rows=12)
+
+
+def test_global_token_inputs_need_verls_token_count():
+    from rltt_baseline.verl09_losses import global_token_inputs
+
+    settings = {"loss_agg": {"mode": "global-token-mean"}}
+    assert global_token_inputs(settings, 900, 12) == {"step_tokens": 900.0, "step_rows": 12}
+    assert global_token_inputs({"loss_agg": {"mode": "seq-mean-token-mean"}}, 900, 12) == {}
+    assert global_token_inputs({}, None, 12) == {}
+    with pytest.raises(ValueError, match="needs verl's batch_num_tokens"):
+        global_token_inputs(settings, None, 12)
+    with pytest.raises(ValueError, match="must be > 0"):
+        global_token_inputs(settings, 0, 12)
+
+
+def _opd_inputs(mask, seed):
+    """GRPO + k2 inputs for verl09_losses.objective at ratio 1 (old = new log-probs)."""
+    g = torch.Generator().manual_seed(seed)
+    rows, width = mask.shape
+    ell = (torch.rand(rows, width, 4, generator=g) * -3).requires_grad_()
+    teacher = torch.rand(rows, width, generator=g) * -3
+    adv = torch.randn(rows, 1, generator=g).expand(rows, width).contiguous()
+    return ell, teacher, adv
+
+
+def _update(settings, mask, ell, teacher, adv, seed):
+    """The loss of one update as verl 0.9.1 + FSDP backpropagate it: each of R ranks holds a
+    contiguous shard, cuts it into permuted micro-batches of random sizes; each micro-batch's
+    objective is multiplied by verl09_losses.microbatch_scale, the micro-batches add up and the
+    ranks are averaged. batch_num_tokens = the response tokens of all ranks."""
+    from rltt_baseline.verl09_losses import global_token_inputs, microbatch_scale, objective
+
+    g = torch.Generator().manual_seed(seed)
+    rows = mask.shape[0]
+    shard = rows // R
+    step = global_token_inputs(settings, float(mask.sum()), rows)
+    total = 0.0
+    for rank in range(R):
+        idx_rank = torch.arange(rank * shard, (rank + 1) * shard)
+        order = idx_rank[torch.randperm(shard, generator=g)]
+        cuts = sorted(torch.randperm(shard - 1, generator=g)[:3].add(1).tolist())
+        for idx in torch.tensor_split(order, cuts):
+            sub = ell[idx]
+            output = dict(log_probs=sub[..., -1], per_loop_log_probs=sub,
+                          entropy=torch.zeros(len(idx), mask.shape[1]),
+                          per_loop_entropies=torch.zeros_like(sub))
+            batch = dict(old_log_probs=sub[..., -1].detach(), response_mask=mask[idx],
+                         teacher_log_probs=teacher[idx], advantages=adv[idx])
+            loss, _ = objective(dict(clip_ratio=0.2), settings, output, batch, **step)
+            total = total + loss * microbatch_scale(len(idx), R, rows)
+    return total / R
+
+
+@pytest.mark.parametrize("rl_coef,kd_coef", [(0.0, 1.0), (1.0, 0.05)])  # pure k2, GRPO + k2
+def test_global_token_mean_is_the_mean_over_every_token_of_the_update(rl_coef, kd_coef):
+    mask = _batch(7)
+    ell, teacher, adv = _opd_inputs(mask, 7)
+    settings = dict(method="opd", loss_agg=dict(mode="global-token-mean"),
+                    opd=dict(enabled=True, omega=0.5, estimator="k2", rl_coef=rl_coef,
+                             kd_coef=kd_coef))
+    # at ratio 1 the PPO term of a token is -A * ratio (value -A, gradient -A); the k2 term is
+    # 1/2 R^2 with R = log pi_T - log P: one weight 1/T for every response token
+    logp = ell[..., -1]
+    ratio = torch.exp(logp - logp.detach())
+    r = teacher - logp
+    per_token = rl_coef * (-adv) * ratio + kd_coef * 0.5 * r.square()
+    tokens = mask.sum()
+    expected = (per_token * mask).sum() / tokens
+    grad_expected = torch.autograd.grad(expected, ell)[0]
+    # d/d log P of each token: (rl_coef * (-A) + kd_coef * (-R)) / T, the same 1/T everywhere
+    direct = (rl_coef * (-adv) - kd_coef * r.detach()) * mask / tokens
+    assert torch.allclose(grad_expected[..., -1], direct, atol=1e-8)
+    for seed in range(3):  # whatever the micro-batch split
+        actual = _update(settings, mask, ell, teacher, adv, seed)
+        assert float(actual) == pytest.approx(float(expected), rel=1e-5)
+        grad = torch.autograd.grad(actual, ell)[0]
+        assert torch.allclose(grad, grad_expected, atol=1e-7, rtol=1e-4)
+
+
+def test_seq_mean_and_global_token_mean_differ_on_unequal_lengths():
+    # two responses, 1 and 3 tokens, token loss 1 and 0: seq-mean 1/2, global 1/4
+    mask = _mask([1, 3])
+    x = torch.tensor([[1.0, 0, 0], [0, 0, 0]])
+    seq = loss_agg.agg_rows(x, mask, loss_agg.row_divisors(SEQ, mask))
+    glob = loss_agg.agg_rows(x, mask, loss_agg.row_divisors(GLOBAL, mask, step_tokens=4.0,
+                                                            step_rows=2))
+    assert float(seq) == pytest.approx(0.5) and float(glob) == pytest.approx(0.25)
+
+
+def test_global_token_mean_needs_one_update_per_step(env):
+    cfg = rcfg.load_config(str(paths.config_file(GLOBAL_CONFIG)), [GLOBAL_OVERRIDE])
+    overrides = rcfg.add_loss_agg_overrides(cfg, rcfg.verl_overrides(cfg))
+    assert overrides["actor_rollout_ref"]["loss_agg"] == {"mode": "global-token-mean",
+                                                          "norm_len": None}
+    cfg = rcfg.load_config(str(paths.config_file(GLOBAL_CONFIG)), [
+        GLOBAL_OVERRIDE, "verl_overrides.actor_rollout_ref.actor.ppo_mini_batch_size=32"])
+    with pytest.raises(ValueError, match="one update per step"):
+        rcfg.add_loss_agg_overrides(cfg, rcfg.verl_overrides(cfg))
+
+
+def test_global_token_mean_dry_run(env, capsys, monkeypatch):
+    from rltt_baseline import launch
+
+    for key in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "HF_DATASETS_OFFLINE", "PYTHONPATH"):
+        monkeypatch.setenv(key, "")
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    assert launch.main(["--config", str(paths.config_file(GLOBAL_CONFIG)), "--dry-run",
+                        GLOBAL_OVERRIDE, "verl_overrides.data.val_files=[math500.parquet]"]) == 0
+    resolved = json.loads(capsys.readouterr().out)
+    assert resolved["verl_overrides"]["actor_rollout_ref"]["loss_agg"] == {
+        "mode": "global-token-mean", "norm_len": None}
+    assert resolved["config"]["loss_agg"] == {"mode": "global-token-mean"}
+
+
+def test_global_token_mean_verl_061_launch_is_refused(env, monkeypatch):
+    from rltt_baseline import launch
+
+    for key in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "HF_DATASETS_OFFLINE", "PYTHONPATH"):
+        monkeypatch.setenv(key, "")
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setattr(launch, "policy_violations", lambda *a, **k: [])
+    monkeypatch.setattr(launch, "wandb_key_problem", lambda *a, **k: None)
+    monkeypatch.setattr(launch, "runtime_status",
+                        lambda: {"installed": {"verl": "0.6.1"}, "target_versions_match": False})
+    with pytest.raises(SystemExit, match="global-token-mean needs verl 0.9.1"):
+        launch.main(["--config", str(paths.config_file("grpo_baseline_1p4b_8gpu.yaml")),
+                     GLOBAL_OVERRIDE])
+
+
+def _pure_opd_configs():
+    """Every config with the opd section on and no GRPO term (rl_coef 0)."""
+    import yaml
+
+    names = []
+    for path in sorted(paths.config_file("grpo_baseline_1p4b_8gpu.yaml").parent.glob("*.yaml")):
+        opd_section = (yaml.safe_load(path.read_text()) or {}).get("opd") or {}
+        if opd_section.get("enabled") and float(opd_section.get("rl_coef", 0.0)) == 0.0:
+            names.append(path.name)
+    return names
+
+
+def test_pure_opd_config_list_is_complete():
+    # the 37 pure-OPD configs of 2026-12-20, OPD_CONFIGS etc. among them
+    names = _pure_opd_configs()
+    assert len(names) >= 37
+    assert set(OPD_CONFIGS + OPD_FULL_CONFIGS + OPD_PURE_CONFIGS) <= set(names)
+    assert not set(GRPO_K2_CONFIGS) & set(names)
+
+
+@pytest.mark.parametrize("name", _pure_opd_configs())
+def test_pure_opd_configs_use_the_global_token_mean(env, name):
+    # user 2026-12-20: every pure-OPD config (no reward); GRPO + k2 keeps seq-mean-token-mean
+    cfg = rcfg.load_config(str(paths.config_file(name)))
+    assert rcfg.loss_agg_settings(cfg) == GLOBAL
+    overrides = rcfg.add_loss_agg_overrides(cfg, rcfg.verl_overrides(cfg))
+    assert overrides["actor_rollout_ref"]["loss_agg"] == {"mode": "global-token-mean",
+                                                          "norm_len": None}

@@ -737,6 +737,16 @@ def add_loss_agg_overrides(cfg: DictConfig, overrides: dict) -> dict:
     if actor.get("loss_agg_mode", "token-mean") != "token-mean":
         raise ValueError(f"loss_agg.mode={settings.mode} replaces verl's loss_agg_mode in the "
                          "loss; leave actor_rollout_ref.actor.loss_agg_mode at token-mean")
+    if settings.global_tokens:
+        # T is verl's token count of one update mini-batch: it is the step's only with one
+        # mini-batch per step (every config); several would each average their own tokens
+        prompts = (overrides.get("data") or {}).get("train_batch_size")
+        mini = actor.get("ppo_mini_batch_size")
+        if prompts is None or mini is None or int(mini) != int(prompts):
+            raise ValueError(f"loss_agg.mode={settings.mode} averages over the tokens of one "
+                             "update mini-batch: it needs one update per step, "
+                             "actor_rollout_ref.actor.ppo_mini_batch_size == "
+                             f"data.train_batch_size (got {mini!r} and {prompts!r})")
     return _deep_merge(overrides, {"actor_rollout_ref": {"loss_agg": asdict(settings)}})
 
 

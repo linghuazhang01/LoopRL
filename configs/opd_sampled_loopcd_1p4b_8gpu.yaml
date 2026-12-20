@@ -1,8 +1,8 @@
 # Pure OPD (no reward, no beta) with the sampled-token estimator on Ouro-1.4B-Thinking: on-policy
 # distillation of the last loop towards the frozen base model's LoopCD policy, w = 0.5.
 # = the removed opd_k2_loopcd_1p4b_8gpu.yaml (user 2026-12-15) with estimator sampled.
-#   opd_loopcd_1p4b_8gpu.yaml is the same method with the drgrpo aggregation (norm_len 16384);
-#   this one uses seq-mean-token-mean, as the n1 group and the GRPO + k2 configs.
+#   opd_loopcd_1p4b_8gpu.yaml is the same method; since 2026-12-20 both use global-token-mean
+#   (before: drgrpo there, seq-mean-token-mean here), so they differ only in the wandb naming.
 # The 1.4B comparison group (tests/test_rltt_baseline.py MATCHED_GROUPS). No 2.6B copy.
 # Teacher: log pi_T = log_softmax(1.5 log P^(4)_base - 0.5 log P^(1)_base), fixed for the run.
 #
@@ -11,7 +11,8 @@
 #   last-loop rollouts, loss = -agg_j[PPO(A_j)]. With one update per step the ratio is 1, so the
 #   gradient -A_j grad log P^(4)(y_j) is the one of the k2 estimator (R^2 / 2); the pure-k2 configs
 #   were removed as duplicates (user 2026-12-18). The reward is scored and logged (reasoning/*),
-#   never in the loss. Aggregation: seq-mean-token-mean.
+#   never in the loss. Aggregation: global-token-mean (every response token of the step the same weight;
+#   seq-mean-token-mean before 2026-12-20).
 # What the launcher / worker add (not visible here): the verl 0.9.1 actor worker loads a frozen,
 #   CPU-offloaded float32 copy of the initial model (LOOPRL_MODEL_DIR) as the teacher engine and
 #   outputs teacher_log_probs in compute_log_prob (online teacher: the actor's own forward, no
@@ -91,9 +92,9 @@ opd:
   kd_coef: 1.0                  # the divergence term alone (no beta)
 
 loss_agg:
-  # each response averaged over its own tokens, then the mean over all responses (as the GRPO and
-  # GRPO + k2 configs)
-  mode: seq-mean-token-mean
+  # every response token of the step weighs the same: the sum of the token terms / the step's
+  # response tokens on all ranks (verl 0.9.1 batch_num_tokens; user 2026-12-20). Before: seq-mean-token-mean.
+  mode: global-token-mean
 
 wandb:
   enabled: true

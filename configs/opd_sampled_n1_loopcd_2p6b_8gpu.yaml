@@ -9,7 +9,8 @@
 #   step the ratio is 1 and the clip never acts: the gradient -A_j grad log P^(4)(y_j) is the k2
 #   config's, up to the numerical difference between old_log_probs and the training forward.
 #   wandb: opd/reverse_kl_k1, opd/reverse_kl_k3, opd/teacher_log_prob, opd/student_log_prob.
-#   Unlike opd_loopcd_1p4b_8gpu.yaml (drgrpo, 64 x 8) it uses the group's seq-mean-token-mean.
+#   Same aggregation as opd_loopcd_1p4b_8gpu.yaml since 2026-12-20 (global-token-mean; before:
+#   drgrpo there, seq-mean-token-mean here).
 # What the launcher / worker add (not visible here): the verl 0.9.1 actor worker loads a frozen,
 #   CPU-offloaded float32 copy of the initial model (actor_rollout_ref.model.path =
 #   LOOPRL_MODEL_DIR) as the teacher engine and runs its per-loop forward once per step to give
@@ -24,7 +25,8 @@
 #   opd_full_rkl_n1_loopcd_2p6b_8gpu.yaml     reverse KL over the full vocabulary
 # The four differ only in the opd section and the wandb naming: same teacher (the frozen base
 # model's LoopCD policy, w = 0.5, reference loop 1), the same student (the last loop) and the same
-# aggregation (seq-mean-token-mean: each response's token mean, then the mean over responses).
+# aggregation (global-token-mean: the sum over the step's response tokens / their number;
+# seq-mean-token-mean before 2026-12-20).
 # Pure OPD has no group baseline, so every prompt gets one rollout: 256 prompts x 1 per step
 # instead of the 2.6B group's 32 x 8. The shared settings therefore differ from the 2.6B group in
 # args.num_generations (1), args.num_prompts_per_batch, data.train_batch_size and
@@ -111,9 +113,9 @@ opd:
   kd_coef: 1.0                  # the divergence term alone
 
 loss_agg:
-  # each response averaged over its own tokens, then the mean over all responses (as the GRPO and
-  # GRPO + k2 configs)
-  mode: seq-mean-token-mean
+  # every response token of the step weighs the same: the sum of the token terms / the step's
+  # response tokens on all ranks (verl 0.9.1 batch_num_tokens; user 2026-12-20). Before: seq-mean-token-mean.
+  mode: global-token-mean
 
 wandb:
   enabled: true

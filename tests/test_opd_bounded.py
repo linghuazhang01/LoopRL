@@ -370,7 +370,7 @@ def test_bounded_configs_dry_run(env, capsys, monkeypatch, name, teacher, policy
     assert resolved["reference_policy"].startswith(policy)
     assert "no token above 1.5x" in resolved["reference_policy"]
     assert resolved["verl_overrides"]["actor_rollout_ref"]["loss_agg"] == {
-        "mode": "seq-mean-token-mean", "norm_len": None}
+        "mode": "global-token-mean", "norm_len": None}
 
 
 # ---------- the four estimators, one rollout per prompt, bounded (user 2026-12-18) ----------

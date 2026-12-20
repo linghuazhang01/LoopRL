@@ -33,6 +33,21 @@ Modes (``N R`` responses per mini-batch, ``L_i`` response tokens of response ``i
     points out its length bias (a long wrong response gets a smaller per-token penalty). A row
     without response tokens adds 0 and still counts in ``N R`` (verl would skip it; with EOS in
     the mask a response always has a token).
+``global-token-mean``
+    ``d_i = T / G``: ``loss = 1 / T * sum_i S_i``, the mean over every response token of the
+    update (user 2026-12-20). ``T`` = the response tokens of the whole mini-batch on all ranks,
+    ``G`` = its rows. ``d_i`` is the same for every row but depends on the whole mini-batch, so it
+    cannot come from a micro-batch's own mask: verl 0.9.1's ``FSDPEngine.forward_backward_batch``
+    all-reduces ``loss_mask.sum()`` over the data-parallel group before the micro-batch split
+    (``batch_num_tokens``, with ``global_batch_size`` = ``G``), and ``verl09_losses.looprl_loss``
+    passes both in. With ``agg = (1 / B) sum_{i in micro} S_i G / T`` and the scale
+    ``B dp / G`` a micro-batch backpropagates ``dp / T * sum_{i in micro} S_i`` (verl's own
+    token-mean form ``sum / batch_num_tokens * dp_size``); the micro-batches add up and FSDP
+    averages the ``dp`` ranks, so the update minimises ``sum_i S_i / T`` whatever the split.
+    Every token of the update has the same weight 1 / T; with one update per step (every config)
+    ``T`` is the step's response tokens. Implemented on the verl 0.9.1 engine path only (the
+    verl 0.6.1 actors have no global token count; the launcher refuses), and only with one
+    mini-batch per step (``add_loss_agg_overrides``).
 
 Logged loss (``loss/<term>``, ``loss/total``). verl's ``actor/pg_loss`` is not the optimized
 loss: each micro-batch appends a value and verl takes the mean of the list over micro-batches and
@@ -49,7 +64,9 @@ from typing import Dict, Mapping, MutableMapping, Optional
 
 import torch
 
-LOSS_AGG_MODES = ("token-mean", "drgrpo", "seq-mean-token-mean")
+LOSS_AGG_MODES = ("token-mean", "drgrpo", "seq-mean-token-mean", "global-token-mean")
+# the mode whose divisor needs the whole mini-batch's token count (verl 0.9.1 engine only)
+GLOBAL_TOKEN_MEAN = "global-token-mean"
 # per-micro-batch metric keys of the loss terms (signed, coefficients included), collected by
 # LossTracker and removed from the per-micro-batch metrics
 LOSS_TERM_PREFIX = "loss_term/"
@@ -93,6 +110,11 @@ class LossAggSettings:
             raise ValueError("loss_agg.norm_len only applies to loss_agg.mode=drgrpo")
 
     @property
+    def global_tokens(self) -> bool:
+        """True when ``d_i`` needs the token count of the whole mini-batch on all ranks."""
+        return self.mode == GLOBAL_TOKEN_MEAN
+
+    @property
     def row_normalized(self) -> bool:
         """True when the actors replace verl's per-micro-batch aggregation."""
         return self.mode != "token-mean"
@@ -103,10 +125,28 @@ class LossAggSettings:
         return f"loss_agg={self.mode}"
 
 
-def row_divisors(settings: LossAggSettings, response_mask: torch.Tensor) -> torch.Tensor:
-    """``d_i`` ``[B]`` (float32, on ``response_mask``'s device) for a ``[B, L]`` micro-batch."""
+def row_divisors(settings: LossAggSettings, response_mask: torch.Tensor, *,
+                 step_tokens: Optional[float] = None,
+                 step_rows: Optional[int] = None) -> torch.Tensor:
+    """``d_i`` ``[B]`` (float32, on ``response_mask``'s device) for a ``[B, L]`` micro-batch.
+
+    ``global-token-mean`` also needs ``step_tokens`` (``T``, the response tokens of the whole
+    mini-batch on all ranks) and ``step_rows`` (``G``, its rows): ``d_i = T / G``. The other modes
+    refuse them."""
     if not settings.row_normalized:
         raise ValueError("loss_agg.mode=token-mean has no row divisors (verl aggregates itself)")
+    if settings.global_tokens:
+        if step_tokens is None or step_rows is None:
+            raise ValueError("loss_agg.mode=global-token-mean needs the mini-batch's token count "
+                             "and rows (verl 0.9.1 batch_num_tokens / global_batch_size)")
+        if not float(step_tokens) > 0 or not int(step_rows) > 0:
+            raise ValueError(f"loss_agg.mode=global-token-mean needs a positive token count and "
+                             f"rows, got {step_tokens!r} tokens, {step_rows!r} rows")
+        return torch.full(response_mask.shape[:1], float(step_tokens) / int(step_rows),
+                          dtype=torch.float32, device=response_mask.device)
+    if step_tokens is not None or step_rows is not None:
+        raise ValueError(f"loss_agg.mode={settings.mode} divides each response by its own "
+                         "divisor; the mini-batch token count applies to global-token-mean only")
     if settings.mode == "drgrpo":
         return torch.full(response_mask.shape[:1], float(settings.norm_len), dtype=torch.float32,
                           device=response_mask.device)
@@ -171,5 +211,6 @@ def rltt_loss_terms(pg, kl, kl_coef, ent, entropy_coeff, rows, mini_batch_rows):
     return tracker.flush()
 
 
-__all__ = ["LOSS_AGG_MODES", "LOSS_TERM_PREFIX", "LossAggSettings", "row_divisors", "agg_rows",
-           "loss_term_metrics", "pop_loss_terms", "LossTracker", "rltt_loss_terms"]
+__all__ = ["LOSS_AGG_MODES", "GLOBAL_TOKEN_MEAN", "LOSS_TERM_PREFIX", "LossAggSettings",
+           "row_divisors", "agg_rows", "loss_term_metrics", "pop_loss_terms", "LossTracker",
+           "rltt_loss_terms"]

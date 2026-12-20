@@ -410,11 +410,12 @@ def test_grpo_1p4b_config_matches_2p6b_except_model(env):
                                   "grpo_k2_online_loopcd_1p4b_8gpu.yaml",
                                   "grpo_k2_loopcd_beta005_1p4b_8gpu.yaml",
                                   "opd_sampled_loopcd_1p4b_8gpu.yaml",
+                                  "opd_sampled_w1_loopcd_1p4b_8gpu.yaml",
                                   "opd_sampled_refresh_w03_kl001_loopcd_1p4b_8gpu.yaml",
                                   "opd_sampled_refresh_entw03_ratio03_loopcd_1p4b_8gpu.yaml",
                                   "opd_topk32_rkl_refresh_entw03_ratio03_loopcd_1p4b_8gpu.yaml",
-                                  "opd_sampled_refresh_kl0025_cap15_loopcd_1p4b_8gpu.yaml",
                                   "opd_topk32_rkl_refresh_entw05_ratio05_loopcd_1p4b_8gpu.yaml",
+                                  "opd_sampled_refresh_kl0025_cap15_loopcd_1p4b_8gpu.yaml",
                                   "opd_sampled_online_cap15_loopcd_1p4b_8gpu.yaml",
                                   "grpo_k2_refresh_kl003_loopcd_1p4b_8gpu.yaml",
                                   "grpo_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml",
@@ -430,8 +431,11 @@ def test_grpo_1p4b_config_matches_2p6b_except_model(env):
                                   # entropy-scaled w, ratio 0.3, 32 x 8 (2026-12-20)
                                   "opd_sampled_refresh_entw03_ratio03_32x8_loopcd_1p4b_8gpu.yaml",
                                   "opd_topk32_rkl_refresh_entw03_ratio03_32x8_loopcd_1p4b_8gpu.yaml",
-                                  # the pure-OPD group, one rollout per prompt (2026-12-16)
                                   "opd_topk32_rkl_refresh_entw05_ratio05_32x8_loopcd_1p4b_8gpu.yaml",
+                                  # pure OPD, frozen anchor, w 0.5 | 1.0, 32 x 8 (2026-12-20)
+                                  "opd_sampled_32x8_loopcd_1p4b_8gpu.yaml",
+                                  "opd_sampled_w1_32x8_loopcd_1p4b_8gpu.yaml",
+                                  # the pure-OPD group, one rollout per prompt (2026-12-16)
                                   "opd_sampled_n1_loopcd_1p4b_8gpu.yaml",
                                   "opd_topk32_rkl_n1_loopcd_1p4b_8gpu.yaml",
                                   "opd_full_rkl_n1_loopcd_1p4b_8gpu.yaml",
@@ -493,6 +497,8 @@ MATCHED_GROUPS = {
              # pure OPD (no reward, kd_coef 1) with the sampled-token estimator; the pure-k2
              # configs were removed as duplicates of it (user 2026-12-18)
              "opd_sampled": "opd_sampled_loopcd_1p4b_8gpu.yaml",
+             # ... frozen anchor with a larger extrapolation, w 1.0 (user 2026-12-20)
+             "opd_sampled_w1": "opd_sampled_w1_loopcd_1p4b_8gpu.yaml",
              # refreshed anchor (main): fixed KL 0.03 | 0.7 x the first 5 steps' KL
              "grpo_k2_refresh_kl003": "grpo_k2_refresh_kl003_loopcd_1p4b_8gpu.yaml",
              # ... with KL 0.025 (user 2026-12-06): fewer refreshes, no cap; 1.4B only
@@ -508,15 +514,15 @@ MATCHED_GROUPS = {
                  "opd_sampled_refresh_entw03_ratio03_loopcd_1p4b_8gpu.yaml",
              "opd_topk32_rkl_refresh_entw03_ratio03":
                  "opd_topk32_rkl_refresh_entw03_ratio03_loopcd_1p4b_8gpu.yaml",
+             # ... the same top-32 config with w_0 0.5 and ratio 0.5 (user 2026-12-20)
+             "opd_topk32_rkl_refresh_entw05_ratio05":
+                 "opd_topk32_rkl_refresh_entw05_ratio05_loopcd_1p4b_8gpu.yaml",
              # pure OPD with the bounded teacher, opd.boost_cap 1.5 (user 2026-12-18): no token
              # above 1.5x the anchor's last loop; refreshed anchor (kappa 0.025) and online teacher
              "opd_sampled_refresh_kl0025_cap15":
                  "opd_sampled_refresh_kl0025_cap15_loopcd_1p4b_8gpu.yaml",
              "opd_sampled_online_cap15": "opd_sampled_online_cap15_loopcd_1p4b_8gpu.yaml",
              "grpo_k2_refresh_init07": "grpo_k2_refresh_init07_loopcd_1p4b_8gpu.yaml",
-             # ... the same top-32 config with w_0 0.5 and ratio 0.5 (user 2026-12-20)
-             "opd_topk32_rkl_refresh_entw05_ratio05":
-                 "opd_topk32_rkl_refresh_entw05_ratio05_loopcd_1p4b_8gpu.yaml",
              "grpo_k2_sharpened": "grpo_k2_sharpened_1p4b_8gpu.yaml",  # frozen sharpened teacher
              "grpo_k2_w0": "grpo_k2_w0_1p4b_8gpu.yaml",  # frozen w = 0: the base last loop
              # GRPO + clip-higher 0.28 (its clip_ratio_high is a method key: METHOD_VERL_OVERRIDES)

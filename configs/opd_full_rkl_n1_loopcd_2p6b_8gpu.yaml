@@ -22,7 +22,8 @@
 #   opd_full_rkl_n1_loopcd_2p6b_8gpu.yaml     reverse KL over the full vocabulary
 # The four differ only in the opd section and the wandb naming: same teacher (the frozen base
 # model's LoopCD policy, w = 0.5, reference loop 1), the same student (the last loop) and the same
-# aggregation (seq-mean-token-mean: each response's token mean, then the mean over responses).
+# aggregation (global-token-mean: the sum over the step's response tokens / their number;
+# seq-mean-token-mean before 2026-12-20).
 # Pure OPD has no group baseline, so every prompt gets one rollout: 256 prompts x 1 per step
 # instead of the 2.6B group's 32 x 8. The shared settings therefore differ from the 2.6B group in
 # args.num_generations (1), args.num_prompts_per_batch, data.train_batch_size and
@@ -109,9 +110,9 @@ opd:
   kd_coef: 1.0                  # the divergence term alone
 
 loss_agg:
-  # each response averaged over its own tokens, then the mean over all responses (as the GRPO and
-  # GRPO + k2 configs)
-  mode: seq-mean-token-mean
+  # every response token of the step weighs the same: the sum of the token terms / the step's
+  # response tokens on all ranks (verl 0.9.1 batch_num_tokens; user 2026-12-20). Before: seq-mean-token-mean.
+  mode: global-token-mean
 
 wandb:
   enabled: true

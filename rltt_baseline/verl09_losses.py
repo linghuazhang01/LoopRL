@@ -4,14 +4,23 @@ import torch
 from rltt_baseline import loss_agg, plc
 
 
-def objective(config, settings, output, batch):
-    """Unscaled microbatch objective; retains the legacy B/N aggregation boundary."""
+def objective(config, settings, output, batch, step_tokens=None, step_rows=None):
+    """Unscaled microbatch objective; retains the legacy B/N aggregation boundary.
+
+    ``step_tokens`` / ``step_rows``: the response tokens and rows of the whole update mini-batch
+    on all ranks (verl's ``batch_num_tokens`` / ``global_batch_size``), used by
+    ``loss_agg.mode=global-token-mean`` only."""
     method = settings.get("method", "grpo")
     ell = output["per_loop_log_probs"]
     mask = batch["response_mask"]
     advantages = batch["advantages"]
     aggregation = loss_agg.LossAggSettings.from_mapping(settings.get("loss_agg"))
-    row_div = loss_agg.row_divisors(aggregation, mask) if aggregation.row_normalized else None
+    if aggregation.global_tokens:
+        row_div = loss_agg.row_divisors(aggregation, mask, step_tokens=step_tokens,
+                                        step_rows=step_rows)
+    else:
+        row_div = (loss_agg.row_divisors(aggregation, mask) if aggregation.row_normalized
+                   else None)
     mode = config.get("loss_agg_mode", "token-mean")
     clip = dict(clip_ratio=float(config.get("clip_ratio", .2)),
                 clip_ratio_low=config.get("clip_ratio_low"),
@@ -138,6 +147,34 @@ def objective(config, settings, output, batch):
 SUM_METRICS = ("opd_refresh/kd_token_sum", "opd_refresh/kd_token_count")
 
 
+def microbatch_scale(rows, dp, global_bsz):
+    """The factor a micro-batch's objective is multiplied by before ``backward``: ``B dp / G``
+    (``B`` rows here, ``dp`` data-parallel ranks, ``G`` rows of the update mini-batch on all
+    ranks). FSDP then averages the ranks' gradients, so the update is ``(1 / G) sum_micro B agg``.
+    """
+    if global_bsz is None or global_bsz <= 0:
+        raise ValueError("LoopRL loss requires the global update mini-batch size")
+    return rows * dp / global_bsz
+
+
+def global_token_inputs(settings, batch_num_tokens, global_bsz):
+    """``objective``'s ``step_tokens`` / ``step_rows`` for ``loss_agg.mode=global-token-mean``
+    (empty for the other modes). ``batch_num_tokens`` is verl 0.9.1's all-reduced
+    ``loss_mask.sum()`` of the update mini-batch (``FSDPEngine.forward_backward_batch``); a verl
+    without it is refused rather than falling back to another aggregation."""
+    if not loss_agg.LossAggSettings.from_mapping(settings.get("loss_agg")).global_tokens:
+        return {}
+    if batch_num_tokens is None:
+        raise ValueError("loss_agg.mode=global-token-mean needs verl's batch_num_tokens (the "
+                         "update mini-batch's response tokens on all ranks; verl 0.9.1 "
+                         "FSDPEngine.forward_backward_batch)")
+    tokens = float(batch_num_tokens)
+    if not tokens > 0:
+        raise ValueError(f"loss_agg.mode=global-token-mean: batch_num_tokens must be > 0, got "
+                         f"{batch_num_tokens!r}")
+    return {"step_tokens": tokens, "step_rows": global_bsz}
+
+
 def looprl_loss(config, settings, model_output, data, dp_group=None):
     from verl.utils import tensordict_utils as tu
     from verl.utils.metric import AggregationType, Metric
@@ -145,13 +182,12 @@ def looprl_loss(config, settings, model_output, data, dp_group=None):
     output = {k: no_padding_2_padding(v, data) for k, v in model_output.items()}
     batch = {k: v.to_padded_tensor(0.) if getattr(v, "is_nested", False) else v
              for k, v in data.items() if isinstance(v, torch.Tensor)}
-    loss, metrics = objective(config, settings, output, batch)
     # FSDP averages rank gradients; retain legacy local microbatch B/N scaling.
     dp = tu.get(data, "dp_size", 1)
     global_bsz = tu.get(data, "global_batch_size", None)
-    if global_bsz is None or global_bsz <= 0:
-        raise ValueError("LoopRL loss requires the global update mini-batch size")
-    scale = batch["response_mask"].shape[0] * dp / global_bsz
+    scale = microbatch_scale(batch["response_mask"].shape[0], dp, global_bsz)
+    step = global_token_inputs(settings, tu.get(data, "batch_num_tokens", None), global_bsz)
+    loss, metrics = objective(config, settings, output, batch, **step)
     loss = loss * scale
     terms = loss_agg.pop_loss_terms(metrics)
     # refresh D_t of full / topk: token sums over micro-batches (their ratio is the step's mean)

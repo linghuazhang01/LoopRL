@@ -46,7 +46,8 @@
 #   not penalised. Monitor opd/student_topk_mass (P^(4)(S)), opd/teacher_topk_mass (pi_T(S)) and
 #   opd/full_reverse_kl (the full-vocabulary reverse KL, not optimised here) next to
 #   opd/reverse_kl (the renormalised top-32 divergence). The reward is scored and logged
-#   (reasoning/*), never in the loss. Aggregation: seq-mean-token-mean.
+#   (reasoning/*), never in the loss. Aggregation: global-token-mean (every response token of the step the same weight;
+#   seq-mean-token-mean before 2026-12-20).
 # What the worker adds (not visible here; verl 0.9.1 engine path only): every actor rank holds a
 #   frozen, unsharded float32 copy of the anchor (the initial model LOOPRL_MODEL_DIR, then each
 #   refreshed anchor; about 5.6 GB per GPU) and runs its per-loop forward in each training
@@ -135,9 +136,9 @@ opd:
   omega_entropy_scaled: true    # w after a refresh = omega x min(1, H_m / H_0)
 
 loss_agg:
-  # each response averaged over its own tokens, then the mean over all responses (as the GRPO and
-  # GRPO + k2 configs)
-  mode: seq-mean-token-mean
+  # every response token of the step weighs the same: the sum of the token terms / the step's
+  # response tokens on all ranks (verl 0.9.1 batch_num_tokens; user 2026-12-20). Before: seq-mean-token-mean.
+  mode: global-token-mean
 
 wandb:
   enabled: true

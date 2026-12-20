@@ -310,7 +310,8 @@ def test_dry_run(env, capsys, monkeypatch):
     resolved = json.loads(capsys.readouterr().out)
     ar = resolved["verl_overrides"]["actor_rollout_ref"]
     assert ar["actor"]["opd"] == {**SAMPLED_SECTION, **COEF_DEFAULTS}
-    assert ar["loss_agg"] == {"mode": "drgrpo", "norm_len": 16384}
+    # user 2026-12-20 (drgrpo before)
+    assert ar["loss_agg"] == {"mode": "global-token-mean", "norm_len": None}
     assert "plc" not in ar["actor"] and "extrap" not in ar["actor"]
     assert "engine_kwargs" not in ar["rollout"]  # no LoopCD rollout
     assert resolved["config"]["opd"]["enabled"] is True
@@ -377,7 +378,7 @@ def test_config_differs_from_extrap_only_in_the_method(env):
     assert cfg.pop("opd") == SAMPLED_SECTION
     assert ext.pop("extrap")["enabled"] is True
     assert cfg.pop("extrap") == {} and ext.pop("opd") == {}  # load_config fills empty sections
-    assert cfg.pop("loss_agg") == {"mode": "drgrpo", "norm_len": 16384}
+    assert cfg.pop("loss_agg") == {"mode": "global-token-mean"}
     assert ext.pop("loss_agg") == {"mode": "seq-mean-token-mean"}
     for key in ("run_name", "tags"):
         cfg["wandb"].pop(key)
@@ -499,8 +500,8 @@ def test_full_configs(env, divergence):
     assert rcfg.opd_settings(cfg) == opd.OPDSettings(enabled=True, omega=0.5, ref_loop=1,
                                                      estimator="full", divergence=divergence)
     assert rcfg.looprl_method(cfg) == "opd" and cfg.trainer == "rltt"
-    # LoopOPD's normalisation (user, 2026-11-23): per-response token mean, then mean over responses
-    assert rcfg.loss_agg_settings(cfg).mode == "seq-mean-token-mean"
+    # every response token the same weight (user 2026-12-20; LoopOPD's per-response mean before)
+    assert rcfg.loss_agg_settings(cfg).mode == "global-token-mean"
     assert "norm_len" not in cfg.loss_agg
     # the user's settings (2026-11-22): 100 steps, 512 rollouts per step, top-p 1, temperature 1
     assert cfg.args.max_steps == 100
@@ -525,9 +526,8 @@ def test_full_configs_differ_only_in_the_divergence(env):
     sampled = OmegaConf.to_container(rcfg.load_config(str(CONFIG)))
     assert sampled["opd"].pop("estimator") == "sampled" and rkl["opd"].pop("estimator") == "full"
     sampled["opd"].pop("divergence")
-    # the full-vocabulary configs follow LoopOPD's per-response normalisation (user, 2026-11-23)
-    assert sampled.pop("loss_agg") == {"mode": "drgrpo", "norm_len": 16384}
-    assert rkl.pop("loss_agg") == {"mode": "seq-mean-token-mean"}
+    # every pure-OPD config: global-token-mean (user 2026-12-20)
+    assert sampled.pop("loss_agg") == rkl.pop("loss_agg") == {"mode": "global-token-mean"}
     for cfg in (sampled,):
         cfg["wandb"].pop("run_name")
         cfg["wandb"].pop("tags")
@@ -543,7 +543,7 @@ def test_full_dry_run(env, capsys, monkeypatch):
     ar = resolved["verl_overrides"]["actor_rollout_ref"]
     assert ar["actor"]["opd"] == {"enabled": True, "omega": 0.5, "ref_loop": 1,
                                   "estimator": "full", "divergence": "forward", **COEF_DEFAULTS}
-    assert ar["loss_agg"] == {"mode": "seq-mean-token-mean", "norm_len": None}
+    assert ar["loss_agg"] == {"mode": "global-token-mean", "norm_len": None}
     assert resolved["reference_policy"].startswith("opd teacher (full vocabulary)")
     assert resolved["policy_violations"] is not None
 
@@ -837,7 +837,7 @@ def test_grpo_k2_config_differs_from_opd_only_in_the_method(env):
     base = OmegaConf.to_container(rcfg.load_config(str(CONFIG)))
     assert k2.pop("opd") == GRPO_K2_SECTION and base.pop("opd") == SAMPLED_SECTION
     assert k2.pop("loss_agg") == {"mode": "seq-mean-token-mean"}
-    assert base.pop("loss_agg") == {"mode": "drgrpo", "norm_len": 16384}
+    assert base.pop("loss_agg") == {"mode": "global-token-mean"}
     for cfg in (k2, base):
         cfg["wandb"].pop("run_name")
         cfg["wandb"].pop("tags")
@@ -945,7 +945,7 @@ def test_elpo_dry_run(env, capsys, monkeypatch):
     assert ar["actor"]["opd"] == {"enabled": True, "omega": 0.5, "ref_loop": 1,
                                   "estimator": "full", "divergence": "reverse",
                                   **COEF_DEFAULTS, "teacher": "online"}
-    assert ar["loss_agg"] == {"mode": "seq-mean-token-mean", "norm_len": None}
+    assert ar["loss_agg"] == {"mode": "global-token-mean", "norm_len": None}
     assert resolved["reference_policy"].startswith("opd teacher (online, full vocabulary)")
     assert resolved["config"]["wandb"]["mode"] == "online"
 
@@ -997,7 +997,8 @@ def test_loopopd_config_is_the_full_rkl_config_with_the_loop_2_student(env):
     cfg = rcfg.load_config(str(LOOPOPD_CONFIG))
     s = rcfg.opd_settings(cfg)
     assert s == opd.OPDSettings(**LOOPOPD_SECTION) and s.pure_distillation
-    assert rcfg.loss_agg_settings(cfg).mode == "seq-mean-token-mean"  # the paper's Eq. 9
+    # user 2026-12-20: every token the same weight (the paper's Eq. 9 is the per-response mean)
+    assert rcfg.loss_agg_settings(cfg).mode == "global-token-mean"
     assert cfg.wandb.run_name == "loopopd-l2-1p4b"
 
 
@@ -1023,7 +1024,7 @@ def test_loopopd_dry_run(env, capsys, monkeypatch, config, teacher, status):
     resolved = json.loads(capsys.readouterr().out)
     ar = resolved["verl_overrides"]["actor_rollout_ref"]
     assert ar["actor"]["opd"] == {**COEF_DEFAULTS, **LOOPOPD_SECTION, "teacher": teacher}
-    assert ar["loss_agg"] == {"mode": "seq-mean-token-mean", "norm_len": None}
+    assert ar["loss_agg"] == {"mode": "global-token-mean", "norm_len": None}
     # the rollout engine runs 2 loops: the stock vLLM Ouro model decodes from loop 2
     assert ar["rollout"]["engine_kwargs"] == {"vllm": {"hf_overrides": {"total_ut_steps": 2}}}
     assert resolved["vendor_args"]["total_ut_steps"] == 4  # the trained model keeps 4 loops
@@ -1121,23 +1122,64 @@ def test_pure_opd_sampled_config_is_the_frozen_anchor_config_as_pure_sampled_opd
     assert new["opd"].pop("estimator") == "sampled" and base["opd"].pop("estimator") == "k2"
     assert new["opd"].pop("rl_coef") == 0.0 and base["opd"].pop("rl_coef") == 1.0
     assert new["opd"].pop("kd_coef") == 1.0 and base["opd"].pop("kd_coef") == 0.05
+    # pure OPD: global-token-mean (user 2026-12-20); GRPO + k2 keeps seq-mean-token-mean
+    assert new.pop("loss_agg") == {"mode": "global-token-mean"}
+    assert base.pop("loss_agg") == {"mode": "seq-mean-token-mean"}
     assert new == base
     cfg = rcfg.load_config(str(paths.config_file(PURE_SAMPLED)))
     s = rcfg.opd_settings(cfg)
     assert s == opd.OPDSettings(**{**SAMPLED_SECTION, "rl_coef": 0.0, "kd_coef": 1.0})
     assert s.pure_distillation and s.sampled_teacher and s.teacher == "frozen"
-    assert rcfg.loss_agg_settings(cfg).mode == "seq-mean-token-mean"
+    assert rcfg.loss_agg_settings(cfg).mode == "global-token-mean"
     assert cfg.wandb.run_name == "opd-sampled-loopcd-w0.5-1p4b"
 
 
-def test_pure_opd_sampled_config_is_opd_loopcd_with_the_grpo_aggregation(env):
-    # opd_loopcd_1p4b_8gpu.yaml is the same method with Dr. GRPO's aggregation
+def test_pure_opd_sampled_config_is_opd_loopcd(env):
+    # since 2026-12-20 both use global-token-mean (before: seq-mean-token-mean here, drgrpo
+    # there), so the two configs are the same method under two wandb names
     new, base = _naming_free(PURE_SAMPLED), _naming_free("opd_loopcd_1p4b_8gpu.yaml")
-    assert new.pop("loss_agg") == {"mode": "seq-mean-token-mean"}
-    assert base.pop("loss_agg") == {"mode": "drgrpo", "norm_len": 16384}
     for key in ("rl_coef", "kd_coef"):  # written out here, defaults there
         new["opd"].pop(key)
     assert new == base
+
+
+PURE_SAMPLED_W1 = "opd_sampled_w1_loopcd_1p4b_8gpu.yaml"
+
+
+def test_pure_opd_w1_config_is_pure_opd_with_w_1(env):
+    # user 2026-12-20: pure OPD (no reward, no beta), frozen anchor, 64 x 8, w 1.0; the w = 0.5
+    # version is opd_sampled_loopcd_1p4b_8gpu.yaml itself
+    new, base = _naming_free(PURE_SAMPLED_W1), _naming_free(PURE_SAMPLED)
+    assert new["opd"].pop("omega") == 1.0 and base["opd"].pop("omega") == 0.5
+    assert new == base
+    cfg = rcfg.load_config(str(paths.config_file(PURE_SAMPLED_W1)))
+    s = rcfg.opd_settings(cfg)
+    assert s == opd.OPDSettings(**{**SAMPLED_SECTION, "omega": 1.0, "rl_coef": 0.0,
+                                   "kd_coef": 1.0})
+    assert s.pure_distillation and s.sampled_teacher and s.teacher == "frozen"
+    assert s.boost_cap is None and not s.sharpen_only
+    assert rcfg.loss_agg_settings(cfg).mode == "global-token-mean"
+    assert cfg.verl_overrides.data.train_batch_size == 64 and cfg.args.num_generations == 8
+    assert cfg.wandb.run_name == "opd-sampled-loopcd-w1.0-1p4b"
+
+
+@pytest.mark.parametrize("big, small, w", [
+    (PURE_SAMPLED, "opd_sampled_32x8_loopcd_1p4b_8gpu.yaml", "0.5"),
+    (PURE_SAMPLED_W1, "opd_sampled_w1_32x8_loopcd_1p4b_8gpu.yaml", "1.0")])
+def test_pure_opd_32x8_configs_change_only_the_batch(env, big, small, w):
+    # user 2026-12-20: a quick check at 32 prompts x 8 (not in MATCHED_GROUPS: the batch is shared)
+    new, base = _naming_free(small), _naming_free(big)
+    assert new["args"].pop("num_prompts_per_batch") == 32
+    assert base["args"].pop("num_prompts_per_batch") == 64
+    for cfg, prompts in ((new, 32), (base, 64)):
+        data = cfg["verl_overrides"]["data"]
+        actor = cfg["verl_overrides"]["actor_rollout_ref"]["actor"]
+        assert data.pop("train_batch_size") == prompts
+        assert actor.pop("ppo_mini_batch_size") == prompts
+    assert new == base
+    cfg = rcfg.load_config(str(paths.config_file(small)))
+    assert cfg.args.num_generations == 8 and cfg.args.gradient_accumulation_steps == 1
+    assert cfg.wandb.run_name == f"opd-sampled-32x8-loopcd-w{w}-1p4b"
 
 
 @pytest.mark.parametrize("agg", ["seq-mean-token-mean", "token-mean"])
@@ -1187,7 +1229,7 @@ def test_pure_opd_sampled_dry_run(env, capsys, monkeypatch):
     resolved = json.loads(capsys.readouterr().out)
     ar = resolved["verl_overrides"]["actor_rollout_ref"]
     assert ar["actor"]["opd"] == {**SAMPLED_SECTION, **COEF_DEFAULTS}
-    assert ar["loss_agg"] == {"mode": "seq-mean-token-mean", "norm_len": None}
+    assert ar["loss_agg"] == {"mode": "global-token-mean", "norm_len": None}
     assert "engine_kwargs" not in ar["rollout"]  # ordinary last-loop rollout
     assert resolved["reference_policy"].startswith("opd teacher: ")
     assert resolved["config"]["wandb"]["run_name"] == "opd-sampled-loopcd-w0.5-1p4b"
@@ -1261,6 +1303,9 @@ def test_opd_refresh_w03_config_is_the_w03_config_as_pure_sampled_opd(env):
     assert new["opd"].pop("estimator") == "sampled" and base["opd"].pop("estimator") == "k2"
     assert new["opd"].pop("rl_coef") == 0.0 and base["opd"].pop("rl_coef") == 1.0
     assert new["opd"].pop("kd_coef") == 1.0 and base["opd"].pop("kd_coef") == 0.05
+    # pure OPD: global-token-mean (user 2026-12-20); GRPO + k2 keeps seq-mean-token-mean
+    assert new.pop("loss_agg") == {"mode": "global-token-mean"}
+    assert base.pop("loss_agg") == {"mode": "seq-mean-token-mean"}
     assert new == base
     cfg = rcfg.load_config(str(paths.config_file(OPD_REFRESH_W03)))
     s = rcfg.opd_settings(cfg)
@@ -1287,7 +1332,7 @@ def test_opd_refresh_w03_dry_run(env, capsys, monkeypatch):
     ar = resolved["verl_overrides"]["actor_rollout_ref"]
     assert ar["actor"]["opd"] == {**SAMPLED_SECTION, **COEF_DEFAULTS, **FAMILY[REFRESH_KL0025],
                                   "omega": 0.3, "refresh_threshold": 0.01}
-    assert ar["loss_agg"] == {"mode": "seq-mean-token-mean", "norm_len": None}
+    assert ar["loss_agg"] == {"mode": "global-token-mean", "norm_len": None}
     assert resolved["reference_policy"].startswith("opd teacher (refreshed anchor): ")
     assert resolved["config"]["wandb"]["run_name"] == (
         "opd-sampled-refresh-kl0.01-loopcd-w0.3-1p4b")

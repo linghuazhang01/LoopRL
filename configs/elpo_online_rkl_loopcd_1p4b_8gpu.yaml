@@ -14,10 +14,11 @@
 #            optimiser update per step the training forward runs at the rollout parameters, so the
 #            teacher is the rollout policy's LoopCD distribution, refreshed every step.
 #   student  the trained model's last loop P^(4); vLLM samples the rollouts from it (on-policy)
-#   loss     mean_i mean_j[ KL(P^(4) || pi_T) ]  over the full vocabulary at every response position j
+#   loss     sum_ij[ KL(P^(4) || pi_T) ] / (response tokens)  over the full vocabulary, every position j
 # Only the position's own divergence is used (no reward-to-go). The verifiable reward is NOT in the
 # objective: rollouts are still scored (reasoning/* metrics), the loss ignores the GRPO advantages.
-# Aggregation: seq-mean-token-mean (LoopOPD's normalisation), as the frozen-teacher full configs.
+# Aggregation: global-token-mean (user 2026-12-20; seq-mean-token-mean, LoopOPD's normalisation,
+# before), as the frozen-teacher full configs.
 #
 # Difference from the frozen teacher (opd_full_rkl): the target moves with the student, so there is no
 # fixed point; the ELPD draft's idealised argument (paper_elpd, fact d) predicts the contrast
@@ -113,9 +114,9 @@ opd:
   teacher: online               # ELPO: the current model's LoopCD distribution, stop-gradient
 
 loss_agg:
-  # per-response token mean, then mean over responses (LoopOPD's normalisation; same as the GRPO and
-  # GRPO + k2 configs)
-  mode: seq-mean-token-mean
+  # every response token of the step weighs the same: the sum of the token terms / the step's
+  # response tokens on all ranks (verl 0.9.1 batch_num_tokens; user 2026-12-20). Before: seq-mean-token-mean.
+  mode: global-token-mean
 
 wandb:
   enabled: true

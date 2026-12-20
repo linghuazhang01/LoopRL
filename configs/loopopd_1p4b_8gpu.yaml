@@ -2,8 +2,9 @@
 # Saved at the user's request (2026-12-12). Reward-free cross-loop on-policy distillation:
 #   rollouts  y ~ P^(2)_theta : vLLM samples from loop 2 of the trained model (the student)
 #   teacher   P^(4)_theta0    : the last loop of a FROZEN copy of the initial model
-#   loss      mean_i mean_j[ KL( P^(2)_theta(.|c_ij) || P^(4)_theta0(.|c_ij) ) ]
-#             over the full vocabulary at every response position (seq-mean-token-mean)
+#   loss      sum_ij[ KL( P^(2)_theta(.|c_ij) || P^(4)_theta0(.|c_ij) ) ] / (response tokens)
+#             over the full vocabulary at every response position (global-token-mean, user 2026-12-20;
+#             the paper's Eq. 9 is the per-response mean, seq-mean-token-mean, used here before)
 # Gradients flow through loop 2 only; loops 3-4 of the trained model change through the shared
 # parameters. The outcome reward is scored and logged (reasoning/*), never in the loss.
 # Every actor rank holds a frozen, unsharded float32 copy of the initial model (about 5.6 GB per
@@ -100,9 +101,9 @@ opd:
   student_loop: 2               # the student and the vLLM rollouts are loop 2 (paper: l = 2, L = 4)
 
 loss_agg:
-  # per-response token mean, then mean over responses: the paper's normalisation (Eq. 9 / 13),
-  # and the aggregation of the GRPO and GRPO + k2 configs
-  mode: seq-mean-token-mean
+  # every response token of the step weighs the same: the sum of the token terms / the step's
+  # response tokens on all ranks (verl 0.9.1 batch_num_tokens; user 2026-12-20). Before: seq-mean-token-mean.
+  mode: global-token-mean
 
 wandb:
   enabled: true

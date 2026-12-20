@@ -16,12 +16,13 @@
 #   teacher  log pi_T = log_softmax((1 + w) log P^(4)_base - w log P^(1)_base)    (temperature 1)
 #            = "distribution 4 + w (distribution 4 - distribution 1)" in log space, w = opd.omega
 #   student  the trained model's last loop P^(4); vLLM samples the rollouts from it (on-policy)
-#   loss     A_j = sg[log pi_T(y_j) - log P^(4)_old(y_j)],  loss = -drgrpo[ PPO(A_j) ]
+#   loss     A_j = sg[log pi_T(y_j) - log P^(4)_old(y_j)],  loss = -agg[ PPO(A_j) ]
 # With y ~ P^(4) the expected gradient is that of KL(P^(4) || pi_T) at every visited prefix (per-token
 # reverse KL, no reward-to-go). The verifiable reward is NOT in the objective: rollouts are still
 # scored (reasoning/* metrics) and GRPO advantages are computed, but the loss ignores them.
-# Aggregation: Dr. GRPO with M = 16384 (sum of token terms / (rows * 16384)): every token counts the
-# same, i.e. the sequence-level reverse KL.
+# Aggregation (user 2026-12-20): global-token-mean (sum of token terms / the step's response
+# tokens): every token counts the same. Before: Dr. GRPO with M = 16384 (sum / (rows * 16384)),
+# the same token weights up to a per-step factor.
 #
 # What the launcher / worker add (not visible here): the verl 0.9.1 actor worker loads a frozen,
 # CPU-offloaded float32 copy of the initial model (actor_rollout_ref.model.path = LOOPRL_MODEL_DIR;
@@ -110,10 +111,9 @@ opd:
   divergence: reverse           # KL(P^(4) || pi_T)
 
 loss_agg:
-  # Dr. GRPO (sum of token terms / (rows * M)): every token weighs the same, the sequence-level
-  # reverse KL; M = max_completion_length as in the PLC configs
-  mode: drgrpo
-  norm_len: 16384
+  # every response token of the step weighs the same: the sum of the token terms / the step's
+  # response tokens on all ranks (verl 0.9.1 batch_num_tokens; user 2026-12-20). Before: drgrpo, norm_len 16384.
+  mode: global-token-mean
 
 wandb:
   enabled: true
