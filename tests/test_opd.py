@@ -1126,6 +1126,82 @@ def test_grpo_k2_online_dry_run(env, capsys, monkeypatch):
     assert resolved["config"]["wandb"]["mode"] == "online"
 
 
+GRPO_SAMPLED_ONLINE_W025_CONFIG = paths.config_file(
+    "grpo_sampled_online_w025_loopcd_1p4b_8gpu.yaml")
+# GRPO + sampled-token OPD towards the online teacher, w 0.25, beta 0.05 (user 2026-12-21)
+GRPO_SAMPLED_ONLINE_W025_SECTION = {**SAMPLED_SECTION, "omega": 0.25, "rl_coef": 1.0,
+                                    "kd_coef": 0.05, "teacher": "online"}
+
+
+def test_grpo_sampled_online_w025_config_is_the_online_config_with_w_and_estimator(env):
+    # user 2026-12-21: the online-teacher config of kx15po3a with w 0.5 -> 0.25 and the reward the
+    # sampled token's log-prob gap (estimator sampled) instead of k2; beta stays 0.05
+    new = OmegaConf.to_container(rcfg.load_config(str(GRPO_SAMPLED_ONLINE_W025_CONFIG)))
+    base = OmegaConf.to_container(rcfg.load_config(str(GRPO_K2_ONLINE_CONFIG)))
+    assert new["opd"].pop("omega") == 0.25 and base["opd"].pop("omega") == 0.5
+    assert new["opd"].pop("estimator") == "sampled" and base["opd"].pop("estimator") == "k2"
+    assert new["wandb"].pop("run_name") == "grpo-sampled-online-loopcd-w0.25-beta0.05-1p4b"
+    tags = new["wandb"].pop("tags")
+    assert "online-teacher" in tags and "omega-0.25" in tags
+    base["wandb"].pop("run_name")
+    base["wandb"].pop("tags")
+    assert new == base
+    cfg = rcfg.load_config(str(GRPO_SAMPLED_ONLINE_W025_CONFIG))
+    s = rcfg.opd_settings(cfg)
+    assert s == opd.OPDSettings(**GRPO_SAMPLED_ONLINE_W025_SECTION)
+    assert s.sampled_teacher and not s.pure_distillation
+    assert rcfg.loss_agg_settings(cfg).mode == "seq-mean-token-mean"
+
+
+def test_grpo_sampled_online_w025_dry_run(env, capsys, monkeypatch):
+    from rltt_baseline import launch
+
+    _clean_launch_env(monkeypatch)
+    assert launch.main(["--config", str(GRPO_SAMPLED_ONLINE_W025_CONFIG), "--dry-run",
+                        VAL_FILE]) == 0
+    resolved = json.loads(capsys.readouterr().out)
+    ar = resolved["verl_overrides"]["actor_rollout_ref"]
+    assert ar["actor"]["opd"] == {**GRPO_SAMPLED_ONLINE_W025_SECTION, **EXTRA_DEFAULTS}
+    assert ar["loss_agg"] == {"mode": "seq-mean-token-mean", "norm_len": None}
+    assert resolved["reference_policy"].startswith("opd teacher (online): ")
+    assert resolved["config"]["wandb"]["run_name"] == (
+        "grpo-sampled-online-loopcd-w0.25-beta0.05-1p4b")
+
+
+GRPO_SAMPLED_ONLINE_W025_32X8 = "grpo_sampled_online_w025_32x8_loopcd_1p4b_8gpu.yaml"
+
+
+def test_grpo_sampled_online_w025_32x8_config_changes_only_the_batch(env):
+    # user 2026-12-21: the quick check at 32 prompts x 8 (not in MATCHED_GROUPS)
+    new = _naming_free(GRPO_SAMPLED_ONLINE_W025_32X8)
+    base = _naming_free("grpo_sampled_online_w025_loopcd_1p4b_8gpu.yaml")
+    assert new["args"].pop("num_prompts_per_batch") == 32
+    assert base["args"].pop("num_prompts_per_batch") == 64
+    for cfg, prompts in ((new, 32), (base, 64)):
+        assert cfg["verl_overrides"]["data"].pop("train_batch_size") == prompts
+        assert cfg["verl_overrides"]["actor_rollout_ref"]["actor"].pop(
+            "ppo_mini_batch_size") == prompts
+    assert new == base
+    cfg = rcfg.load_config(str(paths.config_file(GRPO_SAMPLED_ONLINE_W025_32X8)))
+    assert cfg.args.num_generations == 8 and cfg.args.gradient_accumulation_steps == 1
+    assert cfg.wandb.run_name == "grpo-sampled-online-32x8-loopcd-w0.25-beta0.05-1p4b"
+    assert "32x8" in cfg.wandb.tags
+
+
+def test_grpo_sampled_online_w025_32x8_dry_run(env, capsys, monkeypatch):
+    from rltt_baseline import launch
+
+    _clean_launch_env(monkeypatch)
+    path = str(paths.config_file(GRPO_SAMPLED_ONLINE_W025_32X8))
+    assert launch.main(["--config", path, "--dry-run", VAL_FILE]) == 0
+    resolved = json.loads(capsys.readouterr().out)
+    ar = resolved["verl_overrides"]["actor_rollout_ref"]
+    assert ar["actor"]["opd"] == {**GRPO_SAMPLED_ONLINE_W025_SECTION, **EXTRA_DEFAULTS}
+    assert ar["actor"]["ppo_mini_batch_size"] == 32
+    assert resolved["verl_overrides"]["data"]["train_batch_size"] == 32
+    assert resolved["reference_policy"].startswith("opd teacher (online): ")
+
+
 # ---------- the merged paper's configs (user, 2026-12-02): K2, beta = 0.05, w = 0.5 ----------
 
 BETA005_CONFIG = paths.config_file("grpo_k2_loopcd_beta005_1p4b_8gpu.yaml")

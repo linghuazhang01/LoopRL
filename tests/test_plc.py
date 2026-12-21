@@ -517,6 +517,8 @@ def test_other_configs_have_plc_off(env):
                  "loopopd_1p4b_8gpu.yaml", "d_loopopd_1p4b_8gpu.yaml",
                  "loopopd_2p6b_8gpu.yaml", "d_loopopd_2p6b_8gpu.yaml",
                  "grpo_k2_online_loopcd_1p4b_8gpu.yaml",
+                 "grpo_sampled_online_w025_loopcd_1p4b_8gpu.yaml",
+                 "grpo_sampled_online_w025_32x8_loopcd_1p4b_8gpu.yaml",
                  "grpo_k2_loopcd_beta005_1p4b_8gpu.yaml",
                  "opd_sampled_loopcd_1p4b_8gpu.yaml",
                  "opd_sampled_w1_loopcd_1p4b_8gpu.yaml",

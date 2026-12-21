@@ -408,6 +408,7 @@ def test_grpo_1p4b_config_matches_2p6b_except_model(env):
                                   "d_loopopd_1p4b_8gpu.yaml",
                                   "grpo_k2_loopcd_1p4b_8gpu.yaml",
                                   "grpo_k2_online_loopcd_1p4b_8gpu.yaml",
+                                  "grpo_sampled_online_w025_loopcd_1p4b_8gpu.yaml",
                                   "grpo_k2_loopcd_beta005_1p4b_8gpu.yaml",
                                   "opd_sampled_loopcd_1p4b_8gpu.yaml",
                                   "opd_sampled_w1_loopcd_1p4b_8gpu.yaml",
@@ -435,6 +436,8 @@ def test_grpo_1p4b_config_matches_2p6b_except_model(env):
                                   "opd_sampled_refresh_entw03_ratio03_32x8_loopcd_1p4b_8gpu.yaml",
                                   "opd_topk32_rkl_refresh_entw03_ratio03_32x8_loopcd_1p4b_8gpu.yaml",
                                   "opd_topk32_rkl_refresh_entw05_ratio05_32x8_loopcd_1p4b_8gpu.yaml",
+                                  # GRPO + sampled OPD, online teacher, w 0.25, 32 x 8 (2026-12-21)
+                                  "grpo_sampled_online_w025_32x8_loopcd_1p4b_8gpu.yaml",
                                   # pure OPD, frozen anchor, w 0.5 | 1.0, 32 x 8 (2026-12-20)
                                   "opd_sampled_32x8_loopcd_1p4b_8gpu.yaml",
                                   "opd_sampled_w1_32x8_loopcd_1p4b_8gpu.yaml",
@@ -495,6 +498,8 @@ MATCHED_GROUPS = {
              "grpo_k2": "grpo_k2_loopcd_1p4b_8gpu.yaml",
              # ... with the online teacher (the current model's LoopCD policy), beta = 0.05
              "grpo_k2_online": "grpo_k2_online_loopcd_1p4b_8gpu.yaml",
+             # ... sampled-token OPD instead of k2, w 0.25 (user 2026-12-21)
+             "grpo_sampled_online_w025": "grpo_sampled_online_w025_loopcd_1p4b_8gpu.yaml",
              # the merged paper (user 2026-12-02): GRPO + k2, beta = 0.05, w = 0.5
              "grpo_k2_beta005": "grpo_k2_loopcd_beta005_1p4b_8gpu.yaml",  # frozen anchor (tpw90n1q)
              # pure OPD (no reward, kd_coef 1) with the sampled-token estimator; the pure-k2

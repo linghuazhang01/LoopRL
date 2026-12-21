@@ -924,6 +924,18 @@ python -m rltt_baseline.launch --config configs/elpo_online_rkl_loopcd_1p4b_8gpu
 python -m rltt_baseline.launch --config configs/grpo_k2_online_loopcd_1p4b_8gpu.yaml --dry-run
 ```
 
+#### GRPO + 采样 token OPD，实时老师，w 0.25（`configs/grpo_sampled_online_w025_loopcd_1p4b_8gpu.yaml`、`..._w025_32x8_...`）
+
+用户 2026-12-21 要求。= 上面的实时老师配置改 `opd.omega: 0.25`、`opd.estimator: sampled`（奖励是采样 token 的
+A_j = sg[log π_T − log P⁽⁴⁾_old](y_j)，PPO 形式；不用 k2）和 wandb 命名，β 仍 0.05；32 × 8 那份（快速验证）再把每步题数、
+`data.train_batch_size`、`ppo_mini_batch_size` 从 64 改成 32（不在对照组里）。每步一次更新时比率为 1，蒸馏项梯度与 k2 相同。
+实时老师下它的期望梯度是 −β·w·∇KL(P⁽⁴⁾_θ ‖ sg P⁽¹⁾)，w 减半预计让 run `kx15po3a`（w 0.5，第 72 步起崩溃）的漂移慢一半；
+这是估计，见配置文件头。
+
+```bash
+python -m rltt_baseline.launch --config configs/grpo_sampled_online_w025_32x8_loopcd_1p4b_8gpu.yaml --dry-run
+```
+
 #### 纯 OPD 的三种估计，每题 1 条，1.4B / 2.6B（用户 2026-12-16；k2 版 2026-12-18 删除）
 
 同一个老师（冻结 base 的 LoopCD，w = 0.5，参照轮 1）、同一个学生（第 4 轮）、同一种聚合（`global-token-mean`，2026-12-20 前是 `seq-mean-token-mean`）、

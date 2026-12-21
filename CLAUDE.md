@@ -50,6 +50,8 @@ launcher 会强制检查 `AGENTS.md` 的规则 1、2、4（训练文件 SHA256 �
 | 2.6B：LoopOPD / D-LoopOPD 基线（上两行的 2.6B 版：32 题 × 8，loss 用论文式 9 / 13 的 `seq-mean-token-mean`；用户 2026-12-21） | — | — | `loopopd_2p6b_8gpu.yaml` / `d_loopopd_2p6b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B：GRPO + k2（KDRL 形式，老师同 OPD，β = 0.01） | — | — | `grpo_k2_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B：GRPO + k2，实时老师（当前模型的 LoopCD 分布，stop-gradient，β = 0.05） | — | — | `grpo_k2_online_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
+| 1.4B：同上，外推减小、奖励改成采样 token 的 log-prob 差（`opd.omega` 0.25、`opd.estimator: sampled`，β 仍 0.05；用户 2026-12-21，见下） | — | — | `grpo_sampled_online_w025_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
+| 1.4B：上一行改成 32 题 × 8（**不在对照组里**：每步 256 条；用户 2026-12-21，快速验证） | — | — | `grpo_sampled_online_w025_32x8_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B / 2.6B：合并论文 Ours，冻结锚（GRPO + k2，β = 0.05，w = 0.5；1.4B 即 run `tpw90n1q` 的设置） | — | — | `grpo_k2_loopcd_beta005_1p4b_8gpu.yaml` / `grpo_k2_loopcd_beta005_2p6b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B：纯 OPD（采样 token 估计，没有奖励、没有 β：`rl_coef` 0、`kd_coef` 1；用户 2026-12-18 替换删掉的纯 k2 配置，见下） | — | — | `opd_sampled_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B：纯 OPD，冻结锚、外推加大（纯 OPD 配置只改 `omega` 1.0；w = 0.5 的版本就是上一行；用户 2026-12-20，见下） | — | — | `opd_sampled_w1_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
@@ -208,7 +210,18 @@ betas、weight decay、梯度裁剪、KL 系数、temperature、seed、vLLM 参�
     不能为 0。默认值下 loss 逐位不变（dry-run 的 `opd` 段多一个 `teacher: frozen`）。
     `grpo_k2_online_loopcd_1p4b_8gpu.yaml`（用户 2026-11-26 要求存）= `grpo_k2_loopcd_1p4b_8gpu.yaml` 改
     `teacher: online`、`kd_coef: 0.05`（β 是用户指定的，与 grpo_k2 的 0.01 不同）、换 wandb 命名
-    （`tests/test_opd.py` 检查），改 grpo_k2 配置时要同步改它。`elpo_online_rkl_loopcd_1p4b_8gpu.yaml`（用户 2026-11-26
+    （`tests/test_opd.py` 检查），改 grpo_k2 配置时要同步改它。
+    在线老师 w 0.25（用户 2026-12-21）：`grpo_sampled_online_w025_loopcd_1p4b_8gpu.yaml` = 上面的在线配置改 `omega: 0.25`、`estimator: sampled`
+    （用户：奖励用采样 token 的 log-prob 差 A_j = sg[log π_T − log P⁽⁴⁾_old](y_j)，不用 k2；β 仍 0.05。每步一次更新，比率为 1，梯度与 k2 相同，
+    所以相对 run `kx15po3a` 期望梯度只差 w）、换 wandb 命名（`tests/test_opd.py` 检查），登记在 `MATCHED_GROUPS`；
+    `grpo_sampled_online_w025_32x8_loopcd_1p4b_8gpu.yaml`（快速验证）= 它只把 `num_prompts_per_batch`、
+    `data.train_batch_size`、`ppo_mini_batch_size` 从 64 改成 32、换 wandb 命名，**不登记在 `MATCHED_GROUPS`**，曲线不能和 64 × 8 逐步比较。
+    依据（2026-12-21 对 wandb run 的分析）：在线老师下 A = R = w·(log P⁽⁴⁾ − log P⁽¹⁾) − log Z，E[log Z·∇log P⁽⁴⁾] = 0，所以蒸馏项的期望梯度
+    = −β·w·∇KL(P⁽⁴⁾_θ ‖ sg P⁽¹⁾)，即以 β·w 为系数推大第 4 / 第 1 轮的 KL，没有不动点；期望上 w 0.25、β 0.05 与 w 0.5、β 0.025 相同。
+    run `kx15po3a`（w 0.5）的 KL(P⁽⁴⁾‖P⁽¹⁾) 0.48 → 0.65（第 50 步）→ 0.97（第 70 步），KL 约 1.0 的第 72 步起训练正确率下降。按 1/w 线性外推，
+    w 0.25 的第 100 步约等于 `kx15po3a` 的第 50 步、KL 约第 145 步到 1.0；这是单 seed 的估计（假设 Adam 和梯度裁剪不改变 k2 那部分步长的线性），
+    没有测，32 × 8 下也没有核对。w 小只推迟漂移，不限住它。改在线配置时要同步改这两份；截至 2026-12-21 没有跑过训练。
+    `elpo_online_rkl_loopcd_1p4b_8gpu.yaml`（用户 2026-11-26
     要求存）= `opd_full_rkl_loopcd_1p4b_8gpu.yaml` 加 `teacher: online`、换 wandb 命名（`tests/test_opd.py`
     检查），改全词表反向 KL 配置时要同步改它。目标随学生移动、没有固定点（ELPD 草稿 fact d 预测外推方向
     持续放大），dry-run 的 `reference_policy` 以 `opd teacher (online, full vocabulary)` 开头。

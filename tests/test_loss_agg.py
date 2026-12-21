@@ -37,6 +37,8 @@ OPD_FULL_CONFIGS = ("opd_full_rkl_loopcd_1p4b_8gpu.yaml", "opd_full_fkl_loopcd_1
 # GRPO + k2 (opd section with rl_coef 1): GRPO's aggregation for both terms, so opd.kd_coef=0 is
 # the GRPO config's loss
 GRPO_K2_CONFIGS = ("grpo_k2_loopcd_1p4b_8gpu.yaml", "grpo_k2_online_loopcd_1p4b_8gpu.yaml",
+                   "grpo_sampled_online_w025_loopcd_1p4b_8gpu.yaml",
+                   "grpo_sampled_online_w025_32x8_loopcd_1p4b_8gpu.yaml",
                    "grpo_k2_loopcd_beta005_1p4b_8gpu.yaml",
                    "grpo_k2_refresh_kl003_loopcd_1p4b_8gpu.yaml",
                    "grpo_k2_refresh_kl0025_loopcd_1p4b_8gpu.yaml",
