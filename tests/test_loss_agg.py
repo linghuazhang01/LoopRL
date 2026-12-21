@@ -552,14 +552,21 @@ def test_global_token_mean_verl_061_launch_is_refused(env, monkeypatch):
                      GLOBAL_OVERRIDE])
 
 
+# pure OPD with the paper's per-response normalisation (LoopOPD Eq. 9 / 13; user 2026-12-21):
+# the 2.6B LoopOPD / D-LoopOPD baselines, the only pure-OPD configs that are not global-token-mean
+OPD_PAPER_SEQ_CONFIGS = ("loopopd_2p6b_8gpu.yaml", "d_loopopd_2p6b_8gpu.yaml")
+
+
 def _pure_opd_configs():
-    """Every config with the opd section on and no GRPO term (rl_coef 0)."""
+    """Every config with the opd section on and no GRPO term (rl_coef 0), except the
+    OPD_PAPER_SEQ_CONFIGS."""
     import yaml
 
     names = []
     for path in sorted(paths.config_file("grpo_baseline_1p4b_8gpu.yaml").parent.glob("*.yaml")):
         opd_section = (yaml.safe_load(path.read_text()) or {}).get("opd") or {}
-        if opd_section.get("enabled") and float(opd_section.get("rl_coef", 0.0)) == 0.0:
+        if (opd_section.get("enabled") and float(opd_section.get("rl_coef", 0.0)) == 0.0
+                and path.name not in OPD_PAPER_SEQ_CONFIGS):
             names.append(path.name)
     return names
 
@@ -579,4 +586,16 @@ def test_pure_opd_configs_use_the_global_token_mean(env, name):
     assert rcfg.loss_agg_settings(cfg) == GLOBAL
     overrides = rcfg.add_loss_agg_overrides(cfg, rcfg.verl_overrides(cfg))
     assert overrides["actor_rollout_ref"]["loss_agg"] == {"mode": "global-token-mean",
+                                                          "norm_len": None}
+
+
+@pytest.mark.parametrize("name", OPD_PAPER_SEQ_CONFIGS)
+def test_2p6b_loopopd_configs_use_the_papers_per_response_mean(env, name):
+    # user 2026-12-21: LoopOPD Eq. 9 / 13, each response's token mean, then the mean over responses
+    cfg = rcfg.load_config(str(paths.config_file(name)))
+    s = rcfg.opd_settings(cfg)
+    assert s.enabled and s.pure_distillation and s.student_loop == 2
+    assert rcfg.loss_agg_settings(cfg) == SEQ
+    overrides = rcfg.add_loss_agg_overrides(cfg, rcfg.verl_overrides(cfg))
+    assert overrides["actor_rollout_ref"]["loss_agg"] == {"mode": "seq-mean-token-mean",
                                                           "norm_len": None}

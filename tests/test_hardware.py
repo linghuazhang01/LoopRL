@@ -29,6 +29,7 @@ H800 = {
     "ppo_max_token_len": 18432,
     "log_prob_max_token_len": 18432,
     "vllm_gpu_memory_utilization": 0.85,  # user 2026-12-18 (was 0.7)
+    "actor_param_offload": True,  # user 2026-12-21
 }
 
 
@@ -54,7 +55,16 @@ def _h800_values(cfg):
         "ppo_max_token_len": cfg.args.ppo_max_token_len,
         "log_prob_max_token_len": cfg.args.log_prob_max_token_len,
         "vllm_gpu_memory_utilization": cfg.args.vllm_gpu_memory_utilization,
+        "actor_param_offload": ar.actor.fsdp_config.param_offload,
     }
+
+
+def _drop_empty_dicts(d):
+    for key in list(d):
+        if isinstance(d[key], dict):
+            _drop_empty_dicts(d[key])
+            if not d[key]:
+                del d[key]
 
 
 def test_default_profile_changes_nothing():
@@ -71,7 +81,7 @@ def test_h800_profile_sets_the_memory_settings_and_nothing_else(env, config):
     base = rcfg.load_config(str(config))
     h800 = rcfg.load_config(str(config), hardware.profile_overrides("h800"))
     assert _h800_values(h800) == H800
-    # only the five profile keys differ from the config as written
+    # only the six profile keys differ from the config as written
     from omegaconf import OmegaConf
 
     a = OmegaConf.to_container(base, resolve=True)
@@ -81,6 +91,10 @@ def test_h800_profile_sets_the_memory_settings_and_nothing_else(env, config):
     b["verl_overrides"]["actor_rollout_ref"]["rollout"].pop("free_cache_engine")
     b["verl_overrides"]["actor_rollout_ref"]["model"]["override_config"].pop(
         "rltt_logprob_checkpoint")
+    fsdp = b["verl_overrides"]["actor_rollout_ref"]["actor"].pop("fsdp_config")
+    assert fsdp == {"param_offload": True}  # no config writes actor.fsdp_config itself
+    _drop_empty_dicts(b)
+    _drop_empty_dicts(a)
     assert a == b
     # every row still fits one micro-batch: prompt + completion <= the token budget
     row = h800.args.max_prompt_length + h800.args.max_completion_length

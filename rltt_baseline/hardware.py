@@ -34,6 +34,16 @@ the same profile, and the experiment record must name it.
   5.6 GB at 1.4B, 10.6 GB at 2.6B) are the tightest. The config files keep 0.5: on the default
   profile vLLM never sleeps (``free_cache_engine`` false), so a higher share there would take the
   actor's memory.
+- ``actor.fsdp_config.param_offload=true`` (user 2026-12-21): the actor's FSDP parameters rest on
+  CPU outside its own forward / backward (verl loads them for compute_log_prob, update_actor and the
+  weight sync), and so does the unsharded float32 OPD ``full`` / ``topk`` teacher
+  (``verl09_workers._opd_teacher_rest_device``; it is moved to the GPU only for ``update_actor``).
+  Without it that teacher stays on the GPU through rollout (10.6 GB per GPU at 2.6B) and, with the
+  0.85 vLLM share above, the 2.6B full-vocabulary configs were estimated not to fit in 80 GB. Exact:
+  the same parameters are computed on the GPU; it costs host-device copies every step (about
+  1.3 GB of actor shard and, with a full / topk teacher, 10.6 GB at 2.6B), not measured.
+  The optimizer state is left on the GPU: it is 8-bit AdamW (bitsandbytes), about 0.65 GB per
+  GPU at 2.6B, and verl's optimizer offload has not been checked with bitsandbytes state.
 """
 
 import subprocess
@@ -50,6 +60,8 @@ PROFILES = {
         f"args.ppo_max_token_len={ROW_TOKEN_BUDGET}",
         f"args.log_prob_max_token_len={ROW_TOKEN_BUDGET}",
         "args.vllm_gpu_memory_utilization=0.85",  # user 2026-12-18 (was 0.7)
+        # user 2026-12-21: actor parameters (and the full / topk OPD teacher) on CPU in rollout
+        "verl_overrides.actor_rollout_ref.actor.fsdp_config.param_offload=true",
     ],
 }
 

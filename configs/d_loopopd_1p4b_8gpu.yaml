@@ -19,7 +19,8 @@
 # Ouro-2.6B with 32 prompts x 8, weight decay 0.01, AdamW, rollouts up to 31,744 tokens.
 # It differs from the other 1.4B configs only in the method (trainer, opd, loss_agg sections, wandb
 # naming; tests/test_rltt_baseline.py MATCHED_GROUPS) and from opd_full_rkl_loopcd_1p4b_8gpu.yaml
-# only in the opd section and the wandb naming (tests/test_opd.py). No 2.6B copy.
+# only in the opd section and the wandb naming (tests/test_opd.py). 2.6B copy: d_loopopd_2p6b_8gpu.yaml
+# (32 x 8, the paper's seq-mean-token-mean loss; user 2026-12-21).
 #
 # What the launcher / worker add (not visible here; verl 0.9.1 engine path only):
 # - the vLLM rollout engine gets hf_overrides.total_ut_steps = 2, so the stock vLLM Ouro model

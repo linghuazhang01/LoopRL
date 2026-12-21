@@ -1011,6 +1011,59 @@ def test_d_loopopd_config_is_loopopd_with_the_online_teacher(env):
     assert cfg.wandb.run_name == "d-loopopd-l2-1p4b"
 
 
+LOOPOPD_2P6B_CONFIG = paths.config_file("loopopd_2p6b_8gpu.yaml")
+D_LOOPOPD_2P6B_CONFIG = paths.config_file("d_loopopd_2p6b_8gpu.yaml")
+
+
+@pytest.mark.parametrize("stem", ["loopopd", "d_loopopd"])
+def test_2p6b_loopopd_is_the_1p4b_config_at_2p6b_with_the_papers_loss(env, stem):
+    # user 2026-12-21: our 2.6B group's size settings (48 layers, 32 prompts x 8, the 8,417-row
+    # set) and the paper's per-response loss (Eq. 9 / 13); every other setting is the 1.4B copy's
+    small, large = _naming_free(f"{stem}_1p4b_8gpu.yaml"), _naming_free(f"{stem}_2p6b_8gpu.yaml")
+    assert small.pop("model") == {"num_hidden_layers": 24}
+    assert large.pop("model") == {"num_hidden_layers": 48}
+    for cfg, prompts in ((small, 64), (large, 32)):
+        assert cfg["args"].pop("num_prompts_per_batch") == prompts
+        assert cfg["verl_overrides"]["data"].pop("train_batch_size") == prompts
+        actor = cfg["verl_overrides"]["actor_rollout_ref"]["actor"]
+        assert actor.pop("ppo_mini_batch_size") == prompts
+    assert small["args"].pop("train_file") == ENV["LOOPRL_TRAIN_FILE"]
+    assert large["args"].pop("train_file") == ENV["LOOPRL_TRAIN_FILE_2P6B"]
+    assert small.pop("loss_agg") == {"mode": "global-token-mean"}
+    assert large.pop("loss_agg") == {"mode": "seq-mean-token-mean"}
+    assert small == large
+    run_name = rcfg.load_config(str(paths.config_file(f"{stem}_2p6b_8gpu.yaml"))).wandb.run_name
+    assert run_name == f"{stem.replace('_', '-')}-l2-2p6b"
+
+
+def test_2p6b_d_loopopd_is_2p6b_loopopd_with_the_online_teacher(env):
+    dyn, frozen = _naming_free(D_LOOPOPD_2P6B_CONFIG.name), _naming_free(LOOPOPD_2P6B_CONFIG.name)
+    assert dyn["opd"].pop("teacher") == "online" and frozen["opd"].pop("teacher") == "frozen"
+    assert dyn == frozen
+
+
+@pytest.mark.parametrize("config,teacher,status,loss_mode", [
+    (LOOPOPD_2P6B_CONFIG, "frozen", "opd teacher (full vocabulary; student loop 2): LoopOPD",
+     "seq-mean-token-mean"),
+    (D_LOOPOPD_2P6B_CONFIG, "online",
+     "opd teacher (online, full vocabulary; student loop 2): D-LoopOPD", "seq-mean-token-mean"),
+])
+def test_2p6b_loopopd_dry_run(env, capsys, monkeypatch, config, teacher, status, loss_mode):
+    from rltt_baseline import launch
+
+    _clean_launch_env(monkeypatch)
+    assert launch.main(["--config", str(config), "--dry-run", VAL_FILE]) == 0
+    resolved = json.loads(capsys.readouterr().out)
+    ar = resolved["verl_overrides"]["actor_rollout_ref"]
+    assert ar["actor"]["opd"] == {**COEF_DEFAULTS, **LOOPOPD_SECTION, "teacher": teacher}
+    assert ar["loss_agg"] == {"mode": loss_mode, "norm_len": None}
+    assert ar["rollout"]["engine_kwargs"] == {"vllm": {"hf_overrides": {"total_ut_steps": 2}}}
+    assert ar["actor"]["ppo_mini_batch_size"] == 32
+    assert resolved["vendor_args"]["num_prompts_per_batch"] == 32
+    assert resolved["vendor_args"]["train_file"] == ENV["LOOPRL_TRAIN_FILE_2P6B"]
+    assert resolved["reference_policy"].startswith(status)
+
+
 @pytest.mark.parametrize("config,teacher,status", [
     (LOOPOPD_CONFIG, "frozen", "opd teacher (full vocabulary; student loop 2): LoopOPD"),
     (D_LOOPOPD_CONFIG, "online",

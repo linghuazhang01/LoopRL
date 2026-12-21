@@ -455,7 +455,7 @@ PPO 代理目标学习，再加指向最后一轮的正向 KL 信赖域：
 `vllm_gpu_memory_utilization` 0.5；每轮 fp32 logits 留给反向（每个 padded token 768 KiB）；
 remove-padding 关闭时 32768 token 的动态 micro-batch 会 pad 到约 5–8 万 token。
 `python -m rltt_baseline.launch --hardware h800 ...`（`run_train.sh` 里用环境变量
-`LOOPRL_HARDWARE=h800`）在命令行覆盖之前加入 `rltt_baseline/hardware.py` 的五项：
+`LOOPRL_HARDWARE=h800`）在命令行覆盖之前加入 `rltt_baseline/hardware.py` 的六项：
 
 | 覆盖 | 作用 |
 |---|---|
@@ -463,15 +463,16 @@ remove-padding 关闭时 32768 token 的动态 micro-batch 会 pad 到约 5–8 
 | `verl_overrides.actor_rollout_ref.model.override_config.rltt_logprob_checkpoint=true` | 逐轮 log-prob 分块在反向时精确重算（等于 `prepare_model --checkpoint-chunks`，不换模型目录） |
 | `args.ppo_max_token_len=18432`、`args.log_prob_max_token_len=18432` | micro-batch token 上限降到一条最长序列（2048 + 16384） |
 | `args.vllm_gpu_memory_utilization=0.85` | vLLM 训练时不再占显存，rollout 可以多用；0.5 时 2.6B 每卡只放得下约一条满长序列。用户 2026-12-18 从 0.7 改成 0.85（H800 上尽量用满显存），没在 H800 上跑过；每卡放一份不分片 float32 老师的 OPD `full` / `topk` 配置（1.4B 约 5.6 GB、2.6B 约 10.6 GB）最紧。yaml 仍写 0.5：默认 profile 下 vLLM 训练时不休眠，调高会挤掉 actor 的显存 |
+| `verl_overrides.actor_rollout_ref.actor.fsdp_config.param_offload=true` | 用户 2026-12-21：actor 的 FSDP 参数在自己的前向 / 反向之外放 CPU；OPD `full` / `topk` 的不分片 float32 老师也随之放 CPU，只在 `update_actor` 时搬上 GPU（`verl09_workers._opd_teacher_rest_device`）。没有这一项时老师在 rollout 期间也占着 GPU（2.6B 约 10.6 GB），加上 0.85 的 vLLM 份额，估算 2.6B 全词表配置放不下 80 GB。计算不变，代价是每步的 CPU↔GPU 拷贝（actor 分片约 1.3 GB；全词表 / top-k 老师 2.6B 约 10.6 GB），没测过耗时。优化器状态留在 GPU：原作是 8-bit AdamW（bitsandbytes），2.6B 每卡约 0.65 GB，verl 的 optimizer offload 没有在 bitsandbytes 状态上验证过 |
 
-- 这五项不改训练目标：GRPO、PLC、extrap、OPD 及合并论文配置族的 loss 都是逐回答
+- 这六项不改训练目标：GRPO、PLC、extrap、OPD 及合并论文配置族的 loss 都是逐回答
   归一化（`loss_agg`），与 micro-batch 切分无关。**例外是原作 RLTT loss**（`rltt_baseline*.yaml`）：
   它在每个 micro-batch 内按 token 平均，token 上限变了等于改了 token 权重。按 micro-batch 平均的
   诊断指标（`rltt/loop_*_entropy`、`opd/*`、`plc/*_per_loop`）也会随切分变化，不能和 token 上限
   32768 的 run 直接比；`loss/*` 和 `actor/entropy` 不受影响。dry-run 的 `hardware.notes` 按实际
   生效的 token 上限给出这两条提示（命令行把上限改回 32768 时不再提示）。
 - 它们属于共享设置：同一对照组的所有 run 要用同一个 profile，实验记录写明 profile 名。
-  dry-run 和 `rltt_baseline_resolved.json` 的 `hardware` 段列出 profile、五项覆盖和
+  dry-run 和 `rltt_baseline_resolved.json` 的 `hardware` 段列出 profile、六项覆盖和
   `nvidia-smi` 看到的 GPU（型号、驱动、显存）；它们不出现在 `cli_overrides` 里。
   命令行显式给出的同名覆盖优先于 profile。
 - `LOOPRL_HARDWARE` 也可以写在 `env.local` 里。在小于 100 GB 的 GPU 上不加 profile 启动时，

@@ -47,6 +47,7 @@ launcher 会强制检查 `AGENTS.md` 的规则 1、2、4（训练文件 SHA256 �
 | 1.4B：ELPO（实时外推老师：当前模型的 LoopCD 分布，stop-gradient，全词表反向 KL） | — | — | `elpo_online_rkl_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B：LoopOPD 基线（arXiv 2610.10623；第 2 轮在自己的采样上向冻结初始模型的第 4 轮做全词表反向 KL，没有奖励） | — | — | `loopopd_1p4b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B：D-LoopOPD 基线（同上，老师换成当前模型的第 4 轮，stop-gradient） | — | — | `d_loopopd_1p4b_8gpu.yaml`（方法段 `opd`） |
+| 2.6B：LoopOPD / D-LoopOPD 基线（上两行的 2.6B 版：32 题 × 8，loss 用论文式 9 / 13 的 `seq-mean-token-mean`；用户 2026-12-21） | — | — | `loopopd_2p6b_8gpu.yaml` / `d_loopopd_2p6b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B：GRPO + k2（KDRL 形式，老师同 OPD，β = 0.01） | — | — | `grpo_k2_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B：GRPO + k2，实时老师（当前模型的 LoopCD 分布，stop-gradient，β = 0.05） | — | — | `grpo_k2_online_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B / 2.6B：合并论文 Ours，冻结锚（GRPO + k2，β = 0.05，w = 0.5；1.4B 即 run `tpw90n1q` 的设置） | — | — | `grpo_k2_loopcd_beta005_1p4b_8gpu.yaml` / `grpo_k2_loopcd_beta005_2p6b_8gpu.yaml`（方法段 `opd`） |
@@ -339,6 +340,13 @@ betas、weight decay、梯度裁剪、KL 系数、temperature、seed、vLLM 参�
       和 wandb 命名（`tests/test_opd.py` 检查）；两份与 `opd_full_rkl_loopcd_1p4b_8gpu.yaml` 只差 `opd` 段和 wandb 命名。
     - 共享参数是**我们 1.4B 组的**（64 题 × 8、lr 1e-6、weight decay 0.1、16,384 token、100 步），不是论文 Table 7 的
       （2.6B、32 题 × 8、weight decay 0.01、31,744 token）；写实验记录时要注明这是在我们的设置下复现。
+    - 2.6B 版（用户 2026-12-21）：`loopopd_2p6b_8gpu.yaml` / `d_loopopd_2p6b_8gpu.yaml` = 对应的 1.4B 份换成我们 2.6B 组的规模设置
+      （48 层、每步 32 题 × 8、8,417 条训练集 `LOOPRL_TRAIN_FILE_2P6B`），并把 `loss_agg` 改回论文式 9 / 13 的 `seq-mean-token-mean`
+      （先在每条回答内平均、再对回答平均）；其余共享参数仍是我们组的（weight decay 0.1、16,384 token 等，不是 Table 7 的 0.01、31,744）。
+      它们是**唯一不用 `global-token-mean` 的纯 OPD 配置**（`tests/test_loss_agg.py` 的 `OPD_PAPER_SEQ_CONFIGS`）。登记在 `MATCHED_GROUPS` 的
+      2.6B 组（键 `loopopd_2p6b` / `d_loopopd_2p6b`；loss 聚合与 1.4B 份不同，所以不参加跨规模的逐键比较），`tests/test_opd.py` 检查与 1.4B 份
+      只差规模、批、训练集和 `loss_agg`，两份之间只差 `teacher`。冻结老师每卡持有约 10.6 GB 的不分片 float32 副本。改 1.4B 份时要同步改它们。
+      截至 2026-12-21 没有跑过训练。
     - launcher 自动改 rollout（yaml 里看不到）：vLLM 引擎的 `hf_overrides.total_ut_steps` 设成 ℓ，原版 vLLM Ouro 模型
       就从第 ℓ 轮解码（权重不变）。`old_log_probs`、`actor/entropy` 是第 ℓ 轮的；`reasoning/*` 是第 ℓ 轮 rollout 的
       训练正确率和长度，**不能和其他方法（第 4 轮采样）的训练曲线直接比**，比较看 checkpoint 的 benchmark 评测。
@@ -352,7 +360,7 @@ betas、weight decay、梯度裁剪、KL 系数、temperature、seed、vLLM 参�
       锚目录、变尖老师公式、trainer 钩子）。权重同步与引擎重建只能在训练环境验证。
 - 登记在 `MATCHED_GROUPS` 的 1.4B 组（合并论文的配置族另登记在 2.6B 组）；`_method_free_view` 把 `opd` 当作方法段。`opd` 与 `plc`、`extrap`
   不能同时打开，只用于 `trainer: rltt`。
-- loss 聚合（用户 2026-12-20）：**所有纯 OPD 配置**（`opd` 段打开、`rl_coef` 0，共 37 份：sampled、全词表、top-k、在线 / 刷新 /
+- loss 聚合（用户 2026-12-20）：**所有纯 OPD 配置**（例外：2.6B 的 LoopOPD / D-LoopOPD 两份按论文用 `seq-mean-token-mean`，用户 2026-12-21）（`opd` 段打开、`rl_coef` 0，共 37 份：sampled、全词表、top-k、在线 / 刷新 /
   有界老师、每题 1 条、32 × 8、LoopOPD / D-LoopOPD / ELPO）用 `global-token-mean`（整步 Σ token loss / 回答 token 总数，每个 token
   权重相同；`tests/test_loss_agg.py::test_pure_opd_configs_use_the_global_token_mean` 扫描 `configs/` 检查，新加纯 OPD 配置也要用它）。
   GRPO + k2 配置（`rl_coef` 1）仍用 `seq-mean-token-mean`。之前：`opd_loopcd_1p4b_8gpu.yaml` 是 `drgrpo`（M 16384，token 权重
@@ -484,10 +492,13 @@ betas、weight decay、梯度裁剪、KL 系数、temperature、seed、vLLM 参�
 ## 硬件：8×H800 用 `--hardware h800`（用户 2026-12-11 要求支持）
 
 - 配置按 180 GB B200 调；80 GB 的 H800 上用 `python -m rltt_baseline.launch --hardware h800`
-  （`run_train.sh` 里设 `LOOPRL_HARDWARE=h800`）。profile 在 `rltt_baseline/hardware.py`，五项覆盖排在命令行覆盖之前：
+  （`run_train.sh` 里设 `LOOPRL_HARDWARE=h800`）。profile 在 `rltt_baseline/hardware.py`，六项覆盖排在命令行覆盖之前：
   `rollout.free_cache_engine=true`、`model.override_config.rltt_logprob_checkpoint=true`、
   `ppo_max_token_len` / `log_prob_max_token_len` 18432、`vllm_gpu_memory_utilization` 0.85（用户 2026-12-18 从 0.7 改：
-  H800 上尽量用满显存；没在 H800 上跑过，每卡持有不分片老师的 OPD `full` / `topk` 配置最紧；yaml 仍是 0.5，默认 profile 不变）。
+  H800 上尽量用满显存；没在 H800 上跑过，每卡持有不分片老师的 OPD `full` / `topk` 配置最紧；yaml 仍是 0.5，默认 profile 不变）、
+  `actor.fsdp_config.param_offload=true`（用户 2026-12-21：actor 参数在 rollout 期间放 CPU，OPD `full` / `topk` 的不分片老师也随之只在
+  `update_actor` 时上 GPU；否则 2.6B 老师 10.6 GB 常驻，估算 0.85 放不下。计算不变，每步多 CPU↔GPU 拷贝，耗时没测；优化器是 8-bit AdamW，
+  状态小，不 offload）。
   它们不改训练目标：逐回答归一化的 loss（除原作 RLTT 外的所有方法）与切分无关；原作 RLTT
   （`rltt_baseline*.yaml`）的 micro-batch token-mean 会变，按 micro-batch 平均的诊断指标（`rltt/loop_*_entropy`、
   `opd/*`、`plc/*_per_loop`）也会变，dry-run 的 `hardware.notes` 按实际生效的 token 上限提示。

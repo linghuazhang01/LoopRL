@@ -428,6 +428,9 @@ def test_grpo_1p4b_config_matches_2p6b_except_model(env):
                                   "grpo_k2_refresh_kl003_loopcd_2p6b_8gpu.yaml",
                                   "grpo_k2_refresh_init07_loopcd_2p6b_8gpu.yaml",
                                   "grpo_k2_sharpened_2p6b_8gpu.yaml",
+                                  # LoopOPD / D-LoopOPD at 2.6B, the paper's loss (2026-12-21)
+                                  "loopopd_2p6b_8gpu.yaml",
+                                  "d_loopopd_2p6b_8gpu.yaml",
                                   # entropy-scaled w, ratio 0.3, 32 x 8 (2026-12-20)
                                   "opd_sampled_refresh_entw03_ratio03_32x8_loopcd_1p4b_8gpu.yaml",
                                   "opd_topk32_rkl_refresh_entw03_ratio03_32x8_loopcd_1p4b_8gpu.yaml",
@@ -531,7 +534,13 @@ MATCHED_GROUPS = {
              "grpo_k2_beta005": "grpo_k2_loopcd_beta005_2p6b_8gpu.yaml",
              "grpo_k2_refresh_kl003": "grpo_k2_refresh_kl003_loopcd_2p6b_8gpu.yaml",
              "grpo_k2_refresh_init07": "grpo_k2_refresh_init07_loopcd_2p6b_8gpu.yaml",
-             "grpo_k2_sharpened": "grpo_k2_sharpened_2p6b_8gpu.yaml"},  # no PLC config
+             "grpo_k2_sharpened": "grpo_k2_sharpened_2p6b_8gpu.yaml",
+             # LoopOPD / D-LoopOPD (user 2026-12-21): the paper's per-response loss
+             # (seq-mean-token-mean), unlike the 1.4B copies' global-token-mean, so the method
+             # keys differ from the 1.4B group's ("loopopd_2p6b" / "d_loopopd_2p6b", not compared
+             # across sizes in test_each_method_differs_between_sizes_only_in_model_and_batch)
+             "loopopd_2p6b": "loopopd_2p6b_8gpu.yaml",
+             "d_loopopd_2p6b": "d_loopopd_2p6b_8gpu.yaml"},  # no PLC config
 }
 # verl overrides that are a config's method (allowed to differ from the group's GRPO config)
 METHOD_VERL_OVERRIDES = {
