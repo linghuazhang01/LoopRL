@@ -81,6 +81,10 @@ class OuroLoopCDForCausalLM(vouro.OuroForCausalLM):
         z_r = self.logits_processor(self.lm_head, hidden_states[..., size:].contiguous())
         if z_s is None:  # non-driver tensor-parallel rank
             return None
+        # Only installed by the standalone inference sweep, after engine warmup.
+        control = getattr(self, "inference_control", None)
+        if control is not None:
+            return control(z_s, z_r)
         return guided_logprobs(z_s, z_r, cfg)
 
 

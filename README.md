@@ -1075,6 +1075,28 @@ vLLM 部分只能在 GPU 环境里验证；`tests/test_loop_cd.py` 在 CPU 上�
 原地 fused add 的桩上检查逐轮读出。第一次在 GPU 上跑时，先用 `--omega 0 --loopcd-arch-at-zero` 和
 不加这个开关各跑一次，确认两者结果相同。
 
+### 跨轮外推与等熵调温的推理实验（只用于评测）
+
+固定 Ouro-1.4B-Thinking，比较 q_w ∝ P⁽⁴⁾(P⁽⁴⁾/P⁽¹⁾)^w 与逐前缀等熵的调温 u_α ∝ (P⁽⁴⁾)^α（α 使 H(u_α) = H(q_w)）。
+题集是 AIME24、AIME25、HMMT 2025 年 2 月和 11 月（各 30 题，每题 16 次），温度 1、不截断候选、最长 16,384 token、
+seed 42。共 12 个条件、23,040 条回答；**逐套运行**：一套题跑完全部条件再换下一套。需要 8 张 GPU。
+
+```bash
+bash scripts/run_inference_sweep.sh --dry-run                                   # 列出任务，不需要 GPU
+bash scripts/run_inference_sweep.sh --model <Ouro-1.4B-Thinking> --out outputs/logdiff_1p4b
+bash scripts/run_inference_sweep.sh --report --out outputs/logdiff_1p4b         # 由已完成的分片重建汇总
+python -m rltt_baseline.inference_plot --out outputs/logdiff_1p4b               # figure.pdf / .png、table.csv
+```
+
+- `--suite aime|hmmt` 只跑一部分题集；`--batch 1` 只跑基线、w = 0.25 / 0.5 和两个等熵对照，`2` 是 w = −0.25 / 1.0 及
+  对照，`3` 是 w = −0.1 / 0.1 / 0.75。同一个输出目录可以分次跑，已完成的分片校验后跳过；中断后用原命令续跑。
+- 请显式传 `--model`：默认取 `LOOPRL_OURO_DIR`，它指向 2.6B 时会被拒绝。
+- 第一个等熵条件之前，先在固定的基线前缀上用 float64 参考解核对求解器（`prefix_check.json`），参考解能匹配而
+  求解器匹配不上的前缀超过 1% 就停止。
+- `paired_<suite>.json` 是按题配对 bootstrap（10,000 次）的差值和 95% 区间：主比较是 `positive_vs_matched`，
+  前提是 `positive_vs_base`。`summary.json` 的 `extra_positions` 是 vLLM 分块 prefill 多算、随后丢弃的位置数。
+- GPU 上还没有跑过；`tests/test_inference_sweep.py` 在 CPU 上检查求解、调度、续跑、汇总和画图。
+
 ## 测试
 
 ```bash
