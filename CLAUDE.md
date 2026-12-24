@@ -52,6 +52,8 @@ launcher 会强制检查 `AGENTS.md` 的规则 1、2、4（训练文件 SHA256 �
 | 1.4B：GRPO + k2，实时老师（当前模型的 LoopCD 分布，stop-gradient，β = 0.05） | — | — | `grpo_k2_online_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B：同上，外推减小、奖励改成采样 token 的 log-prob 差（`opd.omega` 0.25、`opd.estimator: sampled`，β 仍 0.05；用户 2026-12-21，见下） | — | — | `grpo_sampled_online_w025_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B：上一行改成 32 题 × 8（**不在对照组里**：每步 256 条；用户 2026-12-21，快速验证） | — | — | `grpo_sampled_online_w025_32x8_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
+| 1.4B：GRPO + w·隐式奖励（LogDiff），只有一个系数 w = 0.0125（在线老师配置改 `opd.omega` 0.0125、`opd.kd_coef` 1；期望梯度与 w 0.25、β 0.05 那份相同，两份只跑一份；用户 2026-12-24，见下） | — | — | `grpo_logdiff_1p4b_8gpu.yaml`（方法段 `opd`） |
+| 1.4B：上一行去掉基线，奖励是原始 LogDiff：A = A_GRPO + λ·sg[log P⁽⁴⁾ − log P⁽¹⁾]，λ = 0.0125（`opd.reward_baseline: false`；用户 2026-12-24，见下） | — | — | `grpo_logdiff_nobaseline_1p4b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B / 2.6B：合并论文 Ours，冻结锚（GRPO + k2，β = 0.05，w = 0.5；1.4B 即 run `tpw90n1q` 的设置） | — | — | `grpo_k2_loopcd_beta005_1p4b_8gpu.yaml` / `grpo_k2_loopcd_beta005_2p6b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B：纯 OPD（采样 token 估计，没有奖励、没有 β：`rl_coef` 0、`kd_coef` 1；用户 2026-12-18 替换删掉的纯 k2 配置，见下） | — | — | `opd_sampled_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B：纯 OPD，冻结锚、外推加大（纯 OPD 配置只改 `omega` 1.0；w = 0.5 的版本就是上一行；用户 2026-12-20，见下） | — | — | `opd_sampled_w1_loopcd_1p4b_8gpu.yaml`（方法段 `opd`） |
@@ -221,6 +223,20 @@ betas、weight decay、梯度裁剪、KL 系数、temperature、seed、vLLM 参�
     run `kx15po3a`（w 0.5）的 KL(P⁽⁴⁾‖P⁽¹⁾) 0.48 → 0.65（第 50 步）→ 0.97（第 70 步），KL 约 1.0 的第 72 步起训练正确率下降。按 1/w 线性外推，
     w 0.25 的第 100 步约等于 `kx15po3a` 的第 50 步、KL 约第 145 步到 1.0；这是单 seed 的估计（假设 Adam 和梯度裁剪不改变 k2 那部分步长的线性），
     没有测，32 × 8 下也没有核对。w 小只推迟漂移，不限住它。改在线配置时要同步改这两份；截至 2026-12-21 没有跑过训练。
+    GRPO + w·隐式奖励（用户 2026-12-24 要求写配置；系数形式和取值由 Claude 选）：`grpo_logdiff_1p4b_8gpu.yaml` = `grpo_sampled_online_w025_loopcd_1p4b_8gpu.yaml` 只改
+    `omega: 0.0125`、`kd_coef: 1.0`、换 wandb 命名（`tests/test_opd.py` 检查），登记在 `MATCHED_GROUPS`。每个 token 的系数是 A_GRPO + w·A_implicit，
+    A_implicit = d − (1/w)·log Z_w，d = log P⁽⁴⁾ − log P⁽¹⁾（LogDiff，当前模型，stop-gradient），w 小时就是 d 减去它在该前缀上的均值 KL(P⁽⁴⁾‖P⁽¹⁾)。
+    固定前缀上期望梯度只取决于 kd_coef·omega，所以它与 w 0.25、β 0.05 那份是同一个方法、同一个强度，**两份只跑一份**；这里的 w 是训练系数，
+    不是推理实验里的外推强度 w。0.0125 的依据同上一条（`kx15po3a` 的一半，估计，没有测）；没有不动点，w 小只推迟漂移。
+    第 1 步 `opd/reverse_kl_k1` / `_k3` 应约 3e-5，明显更大说明两次 lm_head 前向的 bf16 舍入不同，改用 w 0.25、β 0.05 那份。
+    改 w 0.25 配置时要同步改它。截至 2026-12-24 没有跑过训练。
+    不减基线的版本（用户 2026-12-24 要求两个版本各写一份）：`grpo_logdiff_nobaseline_1p4b_8gpu.yaml` = 它只加 `opd.reward_baseline: false`、换 wandb 命名
+    （`tests/test_opd.py` 检查），登记在 `MATCHED_GROUPS`。这个键默认 `true`（loss 逐位不变，dry-run 的 `opd` 段多一个 `reward_baseline: true`）；
+    `false` 时 A_j = w·(log P⁽⁴⁾ − log P⁽¹⁾)(y_j)，不减 log Z_w，直接用 `compute_log_prob` 本来就返回的逐轮 log-prob（`opd.raw_gap_targets`），
+    不跑 LoopCD 前向，所以两份的每步耗时不能直接比较。只支持 `estimator: sampled`、`teacher: online`，不能配 `boost_cap` / `sharpen_only`。
+    基线只取决于前缀，固定前缀上期望梯度相同；采样梯度不同（原始 LogDiff 均值约为 KL(P⁽⁴⁾‖P⁽¹⁾) > 0，且每条回答除以自己的长度）。
+    wandb 记 `opd/logdiff_mean` / `_std` / `_positive_frac`，不记 `opd/reverse_kl_*`（目标没有归一化，不是 KL）；dry-run 的 `reference_policy`
+    以 `opd raw loop gap (online)` 开头。改减基线的那份时要同步改它。截至 2026-12-24 没有跑过训练。
     `elpo_online_rkl_loopcd_1p4b_8gpu.yaml`（用户 2026-11-26
     要求存）= `opd_full_rkl_loopcd_1p4b_8gpu.yaml` 加 `teacher: online`、换 wandb 命名（`tests/test_opd.py`
     检查），改全词表反向 KL 配置时要同步改它。目标随学生移动、没有固定点（ELPD 草稿 fact d 预测外推方向

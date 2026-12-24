@@ -86,6 +86,8 @@ def objective(config, settings, output, batch, step_tokens=None, step_rows=None)
                                               output["opd_teacher_entropy"],
                                               output["opd_top1_agree"], cfg, mask,
                                               topk_stats=topk_stats))
+        elif not cfg.reward_baseline:
+            metrics.update(opd.raw_gap_stats(teacher, batch["old_log_probs"], mask, cfg.omega))
         else:
             metrics.update(opd.opd_stats(teacher, batch["old_log_probs"], mask,
                                          teacher_entropy=batch.get("teacher_entropy")))

@@ -1,0 +1,186 @@
+# GRPO + w * implicit reward (LogDiff) on Ouro-1.4B-Thinking (user 2026-12-24). One coefficient:
+#   A_total = A_GRPO + w * A_implicit          (sparse, reliable + dense, imperfect)
+#   LogDiff    d(y) = log P^(4)_old(y) - log P^(1)_old(y)     current model, stop-gradient
+#   A_implicit = d(y) - (1/w) log Z_w(s),  Z_w = E_{P^(4)}[exp(w d)]
+#              = d(y) - KL(P^(4) || P^(1)) + O(w): LogDiff minus its mean at the prefix, so like
+#                A_GRPO it is (up to O(w)) an advantage with mean 0 under the sampling policy
+#   loss = -mean_i mean_t [ PPO-clip(ratio, A_GRPO) + PPO-clip(ratio, w * A_implicit) ]
+# One update per step: ratio = 1 and the per-token gradient coefficient is exactly A_total.
+#
+# Implementation: no new code. The opd section with teacher online, estimator sampled gives
+# log pi_T - log P^(4)_old = w d - log Z_w = w * A_implicit, so rl_coef 1, kd_coef 1 and
+# opd.omega IS the coefficient w. Rollouts and evaluation use the ordinary last loop.
+#
+# = grpo_sampled_online_w025_loopcd_1p4b_8gpu.yaml with only opd.omega 0.25 -> 0.0125,
+# opd.kd_coef 0.05 -> 1.0 and the wandb naming (tests/test_opd.py checks this); keep it in step.
+# At a fixed prefix the expected gradient depends only on kd_coef * omega (log Z_w has none), and
+# 0.0125 * 1 = 0.25 * 0.05: the SAME method and dose as that config, written with one coefficient.
+# Run one of the two, not both. This w is the training coefficient, not the decoding strength w of
+# the inference sweep (0.25, 0.5).
+#
+# Why 0.0125: kx15po3a (kd_coef * omega = 0.025, k2) gained most over GRPO (cf9pywf1) in training
+# accuracy at steps 41-50 (+0.071, KL(P4||P1) 0.62), then drifted (KL 0.92 at 61-70) and collapsed
+# from step ~72. The expected gradient is linear in the coefficient, so half of it should put step
+# 100 near that run's step 50. An estimate from one seed's training log, not measured. The term is
+# an ascent on KL(P^(4) || sg P^(1)): a smaller w delays the drift, it does not bound it.
+#
+# Monitor: loop_audit/kl/4_1 (warning near 0.9), loop_audit/entropy/loop_4, reasoning/accuracy and
+# truncation against cf9pywf1. opd/reverse_kl_k1 and _k3 are ~ w^2 / 2 * Var(d): ~3e-5 at step 1
+# (0.041 at w 0.5). Much larger at step 1 means the two lm_head passes (teacher, old_log_probs)
+# round differently in bf16; then use the w 0.25 / beta 0.05 config, 20x less sensitive to it.
+# Worker: no teacher copy (dry-run reference_policy starts with "opd teacher (online)").
+# LOOPRL_MODEL_DIR must be built with rltt_baseline.prepare_model (return_extrap_log_probs).
+# Launch: python -m rltt_baseline.launch --config <this file> [dot-list overrides]
+
+trainer: rltt
+
+args:  # keys = dest names of the vendor rltt_train.py argparse options
+  model_path: ${oc.env:LOOPRL_OURO_DIR}
+  use_rltt_model: true
+  rltt_model_path: ${oc.env:LOOPRL_MODEL_DIR}        # built by rltt_baseline.prepare_model (1.4B)
+  rltt_logprob_chunk_size: 2048
+  total_ut_steps: 4
+  no_lora: true
+  no_sft_checkpoint: true
+  no_gradient_checkpointing: false
+  ref_offload: true
+
+  train_file: ${oc.env:LOOPRL_TRAIN_FILE}
+  math500_test_file: ${oc.env:LOOPRL_MATH500_JSONL}
+  max_prompt_length: 2048
+  max_completion_length: 16384
+
+  # vendor loop weighting is replaced by the opd section below; this value only keeps the
+  # vendor's run name consistent with the PLC configs
+  loop_weighting: uniform
+  progressive_alpha: 1.0
+  beta: 0.0                     # KL off (verl_overrides: use_kl_loss false, kl_loss_coef 0)
+  num_generations: 8
+  num_prompts_per_batch: 64
+  temperature: 1.0
+
+  learning_rate: 1.0e-6
+  weight_decay: 0.1
+  max_grad_norm: 0.1
+  warmup_ratio: 0.1
+  lr_scheduler_type: constant
+  gradient_accumulation_steps: 1  # one optimizer update per 64-prompt step
+  num_train_epochs: 5
+  max_steps: 100
+  seed: 42
+
+  ppo_max_token_len: 32768      # >= prompt + generation (18,432)
+  log_prob_max_token_len: 32768
+  dataloader_num_workers: 4
+  use_vllm: true
+  no_vllm: false
+  vllm_gpu_memory_utilization: 0.5
+  vllm_tensor_parallel_size: 1
+  vllm_enforce_eager: false
+
+  n_gpus: 8
+  nnodes: 1
+  output_dir: ${oc.env:LOOPRL_OUTPUT_DIR}
+  save_steps: 1
+  logging_steps: 1
+
+  no_validation: true
+  skip_initial_validation: true
+  eval_steps: 5
+  val_batch_size: 64
+  val_max_new_tokens: 16384
+
+opd:
+  enabled: true
+  omega: 0.0125                 # w: the coefficient of the implicit reward (LogDiff)
+  ref_loop: 1                   # LogDiff = log P^(4) - log P^(1)
+  estimator: sampled            # w * A_implicit on the sampled tokens, PPO term
+  divergence: reverse
+  rl_coef: 1.0                  # A_GRPO, the outcome advantage
+  kd_coef: 1.0                  # no second coefficient: opd.omega alone sets the strength
+  teacher: online               # LogDiff of the current model, stop-gradient (no anchor)
+
+loss_agg:
+  # GRPO's aggregation for both terms (user 2026-11-23): each response averaged over its own tokens,
+  # then mean over all responses; opd.kd_coef=0 is then the GRPO config's loss
+  mode: seq-mean-token-mean
+
+wandb:
+  enabled: true
+  mode: online                  # required (AGENTS.md); WANDB_API_KEY comes from env.local
+  project: looprl-ouro            # one wandb project for every method and size
+  entity: null
+  run_name: grpo-logdiff-w0.0125-1p4b
+  tags: [grpo-logdiff, implicit-reward, opd, online-teacher, omega-0.0125, beta-1,
+         ouro-1.4b-thinking, deepmath-level6]
+  notes: null
+  dir: ${args.output_dir}
+
+verl_overrides:
+  data:
+    seed: ${args.seed}          # dataloader shuffle seed; verl default null ignores args.seed
+    train_batch_size: 64        # prompts per rollout batch -> 64 x 8 = 512 rollouts
+  actor_rollout_ref:
+    model:
+      override_config:
+        # HF actor forward = the last loop, the loop vLLM samples from. With the Ouro config's
+        # early_exit_threshold 1.0, the official forward takes per token the first loop whose
+        # cumulative exit probability reaches 1.0, an earlier loop when bf16 rounds it to 1.
+        # Read only by the official forward (GRPO log-probs, RLTT's old_log_probs); the
+        # per-loop RLTT / PLC forward and vLLM never use it.
+        early_exit_threshold: null
+    rollout:
+      max_num_batched_tokens: 32768  # vLLM tokens per scheduler step; verl default 8192 is
+                                     # below max_model_len 18,432, which verl refuses with
+                                     # chunked prefill on (both vendor scripts turn it on)
+      # sampling and engine settings written out (verl 0.6.1 defaults, same for every method)
+      top_p: 1.0                     # no nucleus truncation
+      top_k: -1                      # no top-k truncation
+      do_sample: true                # sample at args.temperature, not greedy
+      ignore_eos: false              # stop at EOS
+      max_num_seqs: 1024             # vLLM concurrent sequences cap
+      dtype: bfloat16                # vLLM weights / activations
+    actor:
+      ppo_mini_batch_size: 64   # = the 64 prompts of one step -> one update per step
+      use_kl_loss: false        # KL loss disabled in every config of the comparison groups
+      kl_loss_coef: 0.0
+      optim:
+        betas: [0.9, 0.99]
+      checkpoint:
+        save_contents: [model, optimizer, extra, hf_model]
+  trainer:
+    logger: [wandb, console]
+    max_actor_ckpt_to_keep: 2  # save every step; retain the two latest actor checkpoints
+
+rollout:
+  kv_layout: full
+
+env:
+  TOKENIZERS_PARALLELISM: "false"
+
+model:
+  num_hidden_layers: 24         # Ouro-1.4B-Thinking (2.6B: 48); checked against config.json
+
+audit:
+  # Per-loop token distributions on every response token (rltt_baseline.loop_audit), written to
+  # <output_dir>/audit/step_<step>/. On in every config of the comparison groups (shared key):
+  # read-only, no extra forward (hooks the compute_log_prob pass), so the loss is unchanged; it
+  # costs an lm_head call per loop on the response tokens and about 220 bytes per token on disk
+  # before compression.
+  loop_distribution:
+    enabled: true
+    every_n_steps: 1    # audited steps: 1, 1 + n, 1 + 2n, ...
+    top_k: 5
+    save_tokens: true   # false keeps summary.json and responses.jsonl, not the per-token arrays
+    chunk_tokens: 512   # response tokens per lm_head call; lower it if the audit runs out of memory
+    loop_weights: true  # also per-token exit_pdf (n, T) and, in PLC runs, the PLC loop weights
+                        # plc_weight (n, T); 16 bytes per token each
+  advantage_tokens:
+    # Per-token policy-gradient terms on every response token (rltt_baseline.advantage_audit),
+    # written by the driver to <output_dir>/advantage_audit/step_<step>.npz from the batch that
+    # _update_actor receives: token id, GRPO advantage A, sampled-token log-prob and, with an OPD
+    # sampled-token teacher (k2 / sampled), the teacher log-prob, R = log pi_T - log P_old and
+    # coef = rl_coef * A + kd_coef * R. Read-only, the loss is unchanged; about 24 bytes per token
+    # before compression (~100 MB per step at 512 x 8k tokens). verl 0.9.1 engine path only.
+    enabled: true
+    every_n_steps: 1    # audited steps: 1, 1 + n, 1 + 2n, ...

@@ -130,6 +130,16 @@ Four estimators of the per-position divergence (``estimator``):
   of KL(P^(4)(.|s) || pi_T(.|s)) (the value of R^2 / 2 is a biased KL estimate, its gradient is
   not). Same teacher engine as ``sampled``; no PPO ratio or clip (one update per step).
 
+``reward_baseline: false`` (user 2026-12-24; ``sampled`` with ``teacher: online`` only) drops the
+normaliser of the teacher, so the token's advantage is the raw loop gap of the current model:
+
+    A_j = sg[ w (log P^(4)_old(y_j) - log P^(r)_old(y_j)) ]        instead of  w (...) - log Z_w
+
+log Z_w depends on the prefix only: at a fixed prefix the expected gradient is the same, the
+sampled gradient is not (the raw gap has mean KL(P^(4) || P^(r)) > 0, and the per-response 1/L
+weight depends on the sampled tokens). It reads the per-loop log-probs that ``compute_log_prob``
+returns anyway: no LoopCD forward and no ``return_extrap_log_probs``.
+
 All four use the token's own term only (no reward-to-go over later tokens) on the student's own
 trajectories.
 
@@ -193,6 +203,9 @@ class OPDSettings:
     topk: Optional[int] = None
     # bounded teacher: pi_T(y) <= boost_cap * P^(4)_a(y) for every token; None = LoopCD (no bound)
     boost_cap: Optional[float] = None
+    # sampled + online only: True: A = w * gap - log Z_w (log pi_T - log P^(4)); False: A = w * gap,
+    # gap = log P^(4) - log P^(ref_loop) of the current model, without the per-prefix baseline
+    reward_baseline: bool = True
 
     @classmethod
     def from_mapping(cls, values: Optional[Mapping]) -> "OPDSettings":
@@ -202,7 +215,7 @@ class OPDSettings:
         if unknown:
             raise KeyError(f"unknown opd keys {sorted(unknown)}; allowed {sorted(names)}")
         merged = {**asdict(cls()), **values}
-        for name in ("enabled", "sharpen_only", "omega_entropy_scaled"):
+        for name in ("enabled", "sharpen_only", "omega_entropy_scaled", "reward_baseline"):
             if not isinstance(merged[name], bool):
                 raise TypeError(f"opd.{name} must be a bool, got {merged[name]!r}")
         for name in ("estimator", "divergence", "teacher"):
@@ -321,6 +334,14 @@ class OPDSettings:
             if self.sharpen_only:
                 raise ValueError("opd.boost_cap bounds the reference-loop contrast, which "
                                  "opd.sharpen_only drops")
+        if not self.reward_baseline:
+            if self.estimator != "sampled" or not self.online_teacher:
+                raise ValueError("opd.reward_baseline=false (the raw loop gap as the token reward) "
+                                 "needs opd.estimator=sampled and opd.teacher=online, got "
+                                 f"{self.estimator!r} and {self.teacher!r}")
+            if self.sharpen_only or self.boost_cap is not None:
+                raise ValueError("opd.reward_baseline=false uses no teacher distribution: "
+                                 "opd.sharpen_only and opd.boost_cap do not apply")
 
     @property
     def full_vocab(self) -> bool:
@@ -419,6 +440,8 @@ class OPDSettings:
             source = "teacher: frozen initial model"
         form = ("sharpened anchor last loop, no reference loop" if self.sharpen_only
                 else "LoopCD of the anchor")
+        if not self.reward_baseline:
+            form = "raw loop gap w * (last - ref_loop) as the token reward, no baseline log Z"
         if self.boost_cap is not None:
             form += f", no token above {self.boost_cap:g}x the anchor's last loop"
         student = ("" if self.student_loop is None
@@ -462,6 +485,14 @@ def opd_full_stats(kd: torch.Tensor, kl_other: torch.Tensor, teacher_entropy: to
         "opd/top1_agree": mean(top1_agree),
         **{f"opd/{name}": mean(value) for name, value in (topk_stats or {}).items()},
     }
+
+
+def raw_gap_targets(per_loop_log_probs: torch.Tensor, settings: "OPDSettings") -> torch.Tensor:
+    """``teacher_log_probs`` of ``reward_baseline: false`` from the sampled tokens' per-loop
+    log-probs ``[..., T]``: log P^(T) + w (log P^(T) - log P^(r)), unnormalised, so that
+    ``opd_advantages`` is the raw gap times w (no gradient)."""
+    ell = per_loop_log_probs.detach().float()
+    return ell[..., -1] + settings.omega * (ell[..., -1] - ell[..., settings.ref_loop - 1])
 
 
 def opd_advantages(teacher_log_prob: torch.Tensor, old_log_prob: torch.Tensor) -> torch.Tensor:
@@ -555,6 +586,27 @@ def opd_loss(settings: "OPDSettings", log_prob: torch.Tensor, old_log_prob: torc
         metrics["loss_term/pg"] = 0.0
     metrics["loss_term/kd"] = settings.kd_coef * kd_loss.detach().item()
     return loss, metrics
+
+
+@torch.no_grad()
+def raw_gap_stats(teacher_log_prob: torch.Tensor, old_log_prob: torch.Tensor,
+                  response_mask: torch.Tensor, omega: float) -> Dict[str, float]:
+    """Token statistics of LogDiff = log P^(T) - log P^(r) for ``reward_baseline: false``. The
+    target is unnormalised there, so the KL estimates of ``opd_stats`` do not apply."""
+    mask = response_mask.float()
+    denom = mask.sum().clamp_min(1.0)
+    gap = opd_advantages(teacher_log_prob, old_log_prob) / omega
+
+    def mean(x):
+        return float((x * mask).sum() / denom)
+
+    average = mean(gap)
+    return {
+        "opd/student_log_prob": mean(old_log_prob.float()),
+        "opd/logdiff_mean": average,  # estimates KL(P^(T) || P^(r))
+        "opd/logdiff_std": mean((gap - average).square()) ** 0.5,
+        "opd/logdiff_positive_frac": mean((gap > 0).float()),
+    }
 
 
 @torch.no_grad()

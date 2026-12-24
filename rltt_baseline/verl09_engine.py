@@ -99,9 +99,12 @@ class OuroFSDPEngine(FSDPEngineWithLMHead):
         if frozen_teacher and not forward_only:
             raise ValueError("the OPD teacher engine is forward-only")
         teacher = frozen_teacher
+        raw_gap = None  # opd.reward_baseline=false: the target comes from the per-loop log-probs
         if settings.get("method") == "opd" and forward_only and not frozen_teacher:
             from looprl_method.opd import OPDSettings
-            teacher = OPDSettings.from_mapping(settings.get("opd")).actor_teacher_log_probs
+            actor_opd = OPDSettings.from_mapping(settings.get("opd"))
+            teacher = actor_opd.actor_teacher_log_probs and actor_opd.reward_baseline
+            raw_gap = None if actor_opd.reward_baseline else actor_opd
         if teacher:
             from looprl_method.opd import OPDSettings
             kwargs.update(OPDSettings.from_mapping(settings.get("opd")).teacher_model_kwargs())
@@ -167,6 +170,9 @@ class OuroFSDPEngine(FSDPEngineWithLMHead):
                 # the teacher's full-vocabulary entropy at each position (already computed by the
                 # teacher forward, no grad); logged as opd/teacher_entropy, not used by the loss
                 dense["teacher_entropy"] = raw.extrap["entropy"].float()
+            if raw_gap is not None:
+                from looprl_method.opd import raw_gap_targets
+                dense["teacher_log_probs"] = raw_gap_targets(dense["per_loop_log_probs"], raw_gap)
             if opd_full is not None:
                 # window = all positions but the last; pad back to the label-aligned length
                 for name, value in raw.opd_kd.items():

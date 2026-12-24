@@ -37,7 +37,7 @@ SAMPLED_SECTION = {"enabled": True, "omega": 0.5, "ref_loop": 1, "estimator": "s
 EXTRA_DEFAULTS = {"refresh_threshold": None, "refresh_ratio": None, "refresh_window": 5,
                   "sharpen_only": False, "student_loop": None, "topk": None,
                   "boost_cap": None, "refresh_phase_ratio": None,
-                  "omega_entropy_scaled": False}
+                  "omega_entropy_scaled": False, "reward_baseline": True}
 COEF_DEFAULTS = {"rl_coef": 0.0, "kd_coef": 1.0, "teacher": "frozen", **EXTRA_DEFAULTS}
 
 
@@ -1200,6 +1200,154 @@ def test_grpo_sampled_online_w025_32x8_dry_run(env, capsys, monkeypatch):
     assert ar["actor"]["ppo_mini_batch_size"] == 32
     assert resolved["verl_overrides"]["data"]["train_batch_size"] == 32
     assert resolved["reference_policy"].startswith("opd teacher (online): ")
+
+
+# GRPO + w * implicit reward (LogDiff), one coefficient (user 2026-12-24)
+GRPO_LOGDIFF = "grpo_logdiff_1p4b_8gpu.yaml"
+GRPO_LOGDIFF_SECTION = {**GRPO_SAMPLED_ONLINE_W025_SECTION, "omega": 0.0125, "kd_coef": 1.0}
+
+
+def test_grpo_logdiff_config_is_the_online_config_with_one_coefficient(env):
+    new = _naming_free(GRPO_LOGDIFF)
+    base = _naming_free("grpo_sampled_online_w025_loopcd_1p4b_8gpu.yaml")
+    w, beta = new["opd"].pop("omega"), new["opd"].pop("kd_coef")
+    w_base, beta_base = base["opd"].pop("omega"), base["opd"].pop("kd_coef")
+    assert (w, beta) == (0.0125, 1.0) and (w_base, beta_base) == (0.25, 0.05)
+    assert w * beta == pytest.approx(w_base * beta_base)  # the same expected-gradient dose
+    assert new == base
+    cfg = rcfg.load_config(str(paths.config_file(GRPO_LOGDIFF)))
+    s = rcfg.opd_settings(cfg)
+    assert s == opd.OPDSettings(**GRPO_LOGDIFF_SECTION)
+    assert s.sampled_teacher and not s.pure_distillation
+    assert rcfg.loss_agg_settings(cfg).mode == "seq-mean-token-mean"
+    assert cfg.wandb.run_name == "grpo-logdiff-w0.0125-1p4b"
+
+
+def test_grpo_logdiff_dry_run(env, capsys, monkeypatch):
+    from rltt_baseline import launch
+
+    _clean_launch_env(monkeypatch)
+    path = str(paths.config_file(GRPO_LOGDIFF))
+    assert launch.main(["--config", path, "--dry-run", VAL_FILE]) == 0
+    resolved = json.loads(capsys.readouterr().out)
+    ar = resolved["verl_overrides"]["actor_rollout_ref"]
+    assert ar["actor"]["opd"] == {**GRPO_LOGDIFF_SECTION, **EXTRA_DEFAULTS}
+    assert ar["loss_agg"] == {"mode": "seq-mean-token-mean", "norm_len": None}
+    assert "engine_kwargs" not in ar["rollout"]  # ordinary last-loop rollout
+    assert resolved["reference_policy"].startswith("opd teacher (online): ")
+
+
+def test_logdiff_reward_is_the_centred_loop_gap_with_the_same_expected_gradient():
+    # the statements in the header of grpo_logdiff_1p4b_8gpu.yaml, on exact expectations
+    gen = torch.Generator().manual_seed(42)
+    z4 = torch.randn(6, 50, generator=gen, dtype=torch.float64)
+    z1 = torch.randn(6, 50, generator=gen, dtype=torch.float64)
+    log_p, log_b = z4.log_softmax(-1), z1.log_softmax(-1)
+    p, gap = log_p.exp(), log_p - log_b
+
+    def reward(w):
+        return ((1 + w) * log_p - w * log_b).log_softmax(-1) - log_p
+
+    centred = gap - (p * gap).sum(-1, keepdim=True)
+    small = reward(1e-6) / 1e-6
+    assert torch.allclose(small, centred, atol=1e-4)
+    assert (p * centred).sum(-1).abs().max() < 1e-12
+
+    def expected_gradient(w, beta):  # of E_{y ~ p}[beta r_w(y) log pi(y)] at pi = p
+        logits = z4.clone().requires_grad_()
+        (p * beta * reward(w) * logits.log_softmax(-1)).sum().backward()
+        return logits.grad
+
+    one, two = expected_gradient(0.0125, 1.0), expected_gradient(0.25, 0.05)
+    assert one.abs().max() > 1e-6
+    assert torch.allclose(one, two, atol=1e-12)
+
+
+# the same with the raw LogDiff, opd.reward_baseline false (user 2026-12-24)
+GRPO_LOGDIFF_RAW = "grpo_logdiff_nobaseline_1p4b_8gpu.yaml"
+GRPO_LOGDIFF_RAW_SECTION = {**GRPO_LOGDIFF_SECTION, "reward_baseline": False}
+
+
+def test_grpo_logdiff_nobaseline_config_drops_only_the_baseline(env):
+    new, base = _naming_free(GRPO_LOGDIFF_RAW), _naming_free(GRPO_LOGDIFF)
+    assert new["opd"].pop("reward_baseline") is False and "reward_baseline" not in base["opd"]
+    assert new == base
+    cfg = rcfg.load_config(str(paths.config_file(GRPO_LOGDIFF_RAW)))
+    s = rcfg.opd_settings(cfg)
+    assert s == opd.OPDSettings(**GRPO_LOGDIFF_RAW_SECTION)
+    assert "raw loop gap" in s.describe()
+    assert rcfg.loss_agg_settings(cfg).mode == "seq-mean-token-mean"
+    assert cfg.wandb.run_name == "grpo-logdiff-nobaseline-w0.0125-1p4b"
+
+
+def test_grpo_logdiff_nobaseline_dry_run(env, capsys, monkeypatch):
+    from rltt_baseline import launch
+
+    _clean_launch_env(monkeypatch)
+    path = str(paths.config_file(GRPO_LOGDIFF_RAW))
+    assert launch.main(["--config", path, "--dry-run", VAL_FILE]) == 0
+    resolved = json.loads(capsys.readouterr().out)
+    ar = resolved["verl_overrides"]["actor_rollout_ref"]
+    assert ar["actor"]["opd"] == {**EXTRA_DEFAULTS, **GRPO_LOGDIFF_RAW_SECTION}
+    assert "engine_kwargs" not in ar["rollout"]
+    assert resolved["reference_policy"].startswith("opd raw loop gap (online): ")
+
+
+@pytest.mark.parametrize("values, match", [
+    ({"estimator": "k2"}, "estimator=sampled"),
+    ({"estimator": "full"}, "estimator=sampled"),
+    ({"teacher": "frozen"}, "teacher=online"),
+    ({"boost_cap": 1.5}, "boost_cap"),
+    ({"sharpen_only": True}, "sharpen_only"),
+])
+def test_reward_baseline_off_refusals(values, match):
+    with pytest.raises(ValueError, match=match):
+        opd.OPDSettings.from_mapping({**GRPO_LOGDIFF_RAW_SECTION, **values})
+
+
+def test_reward_baseline_must_be_a_bool():
+    with pytest.raises(TypeError, match="reward_baseline"):
+        opd.OPDSettings.from_mapping({"reward_baseline": 0})
+
+
+def test_raw_logdiff_objective_has_the_formula_gradient():
+    # the per-token gradient of the loss is -(A_GRPO + lambda * (log P4 - log P1)) / (B L_i)
+    from rltt_baseline.verl09_losses import objective
+
+    log_prob, old, _, mask = _batch()
+    old_loops = torch.cat([torch.rand(B, S, T - 1) * -2, old.unsqueeze(-1)], -1)
+    s = opd.OPDSettings.from_mapping(GRPO_LOGDIFF_RAW_SECTION)
+    target = opd.raw_gap_targets(old_loops, s)
+    gap = old_loops[..., -1] - old_loops[..., 0]
+    torch.testing.assert_close(opd.opd_advantages(target, old), 0.0125 * gap, atol=1e-6, rtol=0)
+
+    ell = old_loops.clone().requires_grad_()  # theta = theta_old: ratio 1
+    output = dict(log_probs=ell[..., -1], entropy=torch.zeros(B, S), per_loop_log_probs=ell,
+                  per_loop_entropies=torch.zeros(B, S, T))
+    adv = torch.tensor([[1.0] * S, [-0.5] * S])
+    batch = dict(old_log_probs=old, response_mask=mask, teacher_log_probs=target, advantages=adv)
+    settings = dict(method="opd", opd=GRPO_LOGDIFF_RAW_SECTION,
+                    loss_agg=dict(mode="seq-mean-token-mean"))
+    loss, metrics = objective(dict(clip_ratio=0.2), settings, output, batch)
+    grad = torch.autograd.grad(loss, ell)[0]
+    m = mask.float()
+    expected = -(adv + 0.0125 * gap) * m / m.sum(-1, keepdim=True) / B
+    torch.testing.assert_close(grad[..., -1], expected, atol=1e-6, rtol=1e-4)
+    assert grad[..., :-1].abs().max() == 0  # loop 1 gets no gradient
+    assert metrics["opd/logdiff_mean"] == pytest.approx(float((gap * m).sum() / m.sum()), abs=1e-4)
+    assert not any(k.startswith("opd/reverse_kl") for k in metrics)
+
+
+def test_raw_logdiff_differs_from_the_baseline_version_by_a_prefix_constant():
+    gen = torch.Generator().manual_seed(42)
+    log_p = torch.randn(5, 40, generator=gen, dtype=torch.float64).log_softmax(-1)
+    log_b = torch.randn(5, 40, generator=gen, dtype=torch.float64).log_softmax(-1)
+    w = 0.0125
+    with_baseline = ((1 + w) * log_p - w * log_b).log_softmax(-1) - log_p
+    offset = w * (log_p - log_b) - with_baseline
+    torch.testing.assert_close(offset, offset[:, :1].expand_as(offset))
+    kl = (log_p.exp() * (log_p - log_b)).sum(-1)
+    torch.testing.assert_close(offset[:, 0] / w, kl, atol=0.05, rtol=0)
 
 
 # ---------- the merged paper's configs (user, 2026-12-02): K2, beta = 0.05, w = 0.5 ----------

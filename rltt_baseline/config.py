@@ -871,6 +871,11 @@ def _reference_policy_status(trainer: str, overrides: dict) -> str:
                     "of the initial model (actor_rollout_ref.model.path) and runs its per-loop "
                     f"forward in each training micro-batch; the student and the vLLM rollouts "
                     f"are loop {loop}")
+        if opd_cfg is not None and opd_cfg.enabled and not opd_cfg.reward_baseline:
+            return ("opd raw loop gap (online): no vendor reference worker, no teacher copy and no "
+                    "teacher distribution; the token reward is opd.omega * (last loop - loop "
+                    "opd.ref_loop) of the log-probs in the actor's compute_log_prob pass "
+                    "(stop-gradient, no baseline log Z)")
         if opd_cfg is not None and opd_cfg.enabled and opd_cfg.actor_teacher_log_probs:
             return ("opd teacher (online): no vendor reference worker and no teacher copy; the "
                     "actor's compute_log_prob pass gives the current model's LoopCD log-probs on "

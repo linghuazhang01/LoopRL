@@ -409,6 +409,8 @@ def test_grpo_1p4b_config_matches_2p6b_except_model(env):
                                   "grpo_k2_loopcd_1p4b_8gpu.yaml",
                                   "grpo_k2_online_loopcd_1p4b_8gpu.yaml",
                                   "grpo_sampled_online_w025_loopcd_1p4b_8gpu.yaml",
+                                  "grpo_logdiff_1p4b_8gpu.yaml",
+                                  "grpo_logdiff_nobaseline_1p4b_8gpu.yaml",
                                   "grpo_k2_loopcd_beta005_1p4b_8gpu.yaml",
                                   "opd_sampled_loopcd_1p4b_8gpu.yaml",
                                   "opd_sampled_w1_loopcd_1p4b_8gpu.yaml",
@@ -500,6 +502,10 @@ MATCHED_GROUPS = {
              "grpo_k2_online": "grpo_k2_online_loopcd_1p4b_8gpu.yaml",
              # ... sampled-token OPD instead of k2, w 0.25 (user 2026-12-21)
              "grpo_sampled_online_w025": "grpo_sampled_online_w025_loopcd_1p4b_8gpu.yaml",
+             # GRPO + w * LogDiff (implicit reward), one coefficient w 0.0125 (user 2026-12-24)
+             "grpo_logdiff": "grpo_logdiff_1p4b_8gpu.yaml",
+             # ... the raw LogDiff, without the per-prefix baseline (user 2026-12-24)
+             "grpo_logdiff_nobaseline": "grpo_logdiff_nobaseline_1p4b_8gpu.yaml",
              # the merged paper (user 2026-12-02): GRPO + k2, beta = 0.05, w = 0.5
              "grpo_k2_beta005": "grpo_k2_loopcd_beta005_1p4b_8gpu.yaml",  # frozen anchor (tpw90n1q)
              # pure OPD (no reward, kd_coef 1) with the sampled-token estimator; the pure-k2

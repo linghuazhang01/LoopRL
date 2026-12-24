@@ -936,6 +936,29 @@ A_j = sg[log π_T − log P⁽⁴⁾_old](y_j)，PPO 形式；不用 k2）和 wa
 python -m rltt_baseline.launch --config configs/grpo_sampled_online_w025_32x8_loopcd_1p4b_8gpu.yaml --dry-run
 ```
 
+#### GRPO + w·隐式奖励 LogDiff（`configs/grpo_logdiff_1p4b_8gpu.yaml`）
+
+用户 2026-12-24 要求。每个采样 token 的系数是 A_GRPO + w·A_implicit，只有一个系数 w = 0.0125：
+
+- d = log P⁽⁴⁾ − log P⁽¹⁾（LogDiff，当前模型，stop-gradient），A_implicit = d − (1/w)·log Z_w，w 小时约等于
+  d − KL(P⁽⁴⁾ ‖ P⁽¹⁾)，即减去该前缀上的均值。没有新代码：`teacher: online`、`estimator: sampled`、`kd_coef: 1` 下，
+  `opd.omega` 就是 w。rollout 和评测都是普通的第 4 轮。
+- = 上面 w 0.25、β 0.05 的配置只改 `opd.omega`、`opd.kd_coef` 和 wandb 命名（`tests/test_opd.py` 检查）。固定前缀上的期望梯度
+  只取决于 `kd_coef · omega`，两份都是 0.0125，所以是同一个方法、同一个强度，只跑一份。
+- 取值依据和要看的指标见配置文件头；没有跑过训练。
+
+```bash
+python -m rltt_baseline.launch --config configs/grpo_logdiff_1p4b_8gpu.yaml --dry-run
+```
+
+**不减基线的版本**（`configs/grpo_logdiff_nobaseline_1p4b_8gpu.yaml`，用户 2026-12-24 要求）：只加 `opd.reward_baseline: false`，
+A = A_GRPO + λ·sg[log P⁽⁴⁾ − log P⁽¹⁾]，λ 仍是 0.0125。奖励直接取自 `compute_log_prob` 返回的逐轮 log-prob，不跑 LoopCD 前向。
+固定前缀上两份的期望梯度相同，差别在采样梯度（原始 LogDiff 的均值为正）。wandb 记 `opd/logdiff_*`，不记 `opd/reverse_kl_*`。
+
+```bash
+python -m rltt_baseline.launch --config configs/grpo_logdiff_nobaseline_1p4b_8gpu.yaml --dry-run
+```
+
 #### 纯 OPD 的三种估计，每题 1 条，1.4B / 2.6B（用户 2026-12-16；k2 版 2026-12-18 删除）
 
 同一个老师（冻结 base 的 LoopCD，w = 0.5，参照轮 1）、同一个学生（第 4 轮）、同一种聚合（`global-token-mean`，2026-12-20 前是 `seq-mean-token-mean`）、
