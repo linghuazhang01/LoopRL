@@ -70,7 +70,7 @@ third_party/ouro_source     官方 Ouro modeling 文件（Apache-2.0，见该目
 
 ## 使用
 
-在本仓库工作的 agent 须遵守 `AGENTS.md`：1.4B 只用 14,684 条训练集、2.6B 只用其中答对 1/4、2/4 的 8,417 条、训练 seed 固定 42、wandb online、每次启动训练前报告全部参数。
+在本仓库工作的 agent 须遵守 `AGENTS.md`：1.4B 只用 14,684 条训练集、2.6B（和 RLTT 论文设置）只用其中答对 1/4、2/4 的 8,417 条、训练 seed 固定 42、wandb online、每次启动训练前报告全部参数。
 其中数据、seed 和 wandb 三条由 launcher 强制检查：训练文件的 SHA256 或行数不对、`args.seed` /
 `data.seed` 不是 42、wandb 不是 online 或项目不是 `looprl-ouro`，都会在启动 Ray 之前拒绝训练
 （dry-run 的 `policy_violations` 列出这些问题）。
@@ -320,7 +320,7 @@ macOS 可将校验命令替换为 `shasum -a 256 -c SHA256SUMS`。下载并校�
 `data/deepmath14684_passes1to2_8417/train.parquet` 是 14,684 条里初始模型（Ouro-1.4B-Thinking，每题 4 条）答对 1 或 2 条的题，
 去掉了答对 3 条的 6,267 题。行内容和 schema 与原文件逐字相同、保持原顺序，SHA256
 `ba783e1d003a666941d25636cec4d71ba7bda73ad9afde8d8d4ed4692e417b51`。所有 2.6B 配置的 `args.train_file` 读
-`LOOPRL_TRAIN_FILE_2P6B`，launcher 按 `model.num_hidden_layers` 检查：48 层要求这份，其余要求 14,684 条那份。
+`LOOPRL_TRAIN_FILE_2P6B`，launcher 按 `model.num_hidden_layers` 检查：48 层要求这份，其余要求 14,684 条那份（例外：`rltt_paper_1p4b_8gpu.yaml` 也要求这份，用户 2026-12-26）。
 
 ```bash
 export LOOPRL_TRAIN_FILE_2P6B=$PWD/data/deepmath14684_passes1to2_8417/train.parquet
@@ -845,15 +845,17 @@ python -m rltt_baseline.launch --config configs/opd_full_rkl_loopcd_1p4b_8gpu.ya
 #### RLTT 按原论文设置（`configs/rltt_paper_1p4b_8gpu.yaml`）
 
 用户 2026-12-13 要求：对照组里生成 16,384 token 的 RLTT 训飞了，这份配置按 RLTT 论文（arXiv 2602.10520 Table 6）
-的长度和训练量跑。它等于 `rltt_baseline_1p4b_8gpu.yaml` 改三项：
+的长度和训练量跑。它等于 `rltt_baseline_1p4b_8gpu.yaml` 改四项：
 
 | 键 | 这份配置 | 对照组 | 依据 |
 |---|---|---|---|
 | `max_completion_length` | 2048 | 16384 | 论文 Table 6 |
 | `max_prompt_length` | 1024 | 2048 | 原作 `run_rltt.slurm` 默认值 |
 | `max_steps` | 70 | 100 | 论文 140 批 × 32 题、累积 2 = 70 次更新 × 64 题 |
+| `train_file` | 8,417 条（`LOOPRL_TRAIN_FILE_2P6B`） | 14,684 条 | 用户 2026-12-26；论文用 MATH |
 
-其余（64 题 × 8 条、lr 1e-6、weight decay 0.1、梯度裁剪 0.1、`exit_pdf` 权重、KL 关闭、训练集 14,684 条、seed 42）不变。
+其余（64 题 × 8 条、lr 1e-6、weight decay 0.1、梯度裁剪 0.1、`exit_pdf` 权重、KL 关闭、seed 42）不变。
+初始模型在这 8,417 题上平均约 10,000 token，生成上限 2,048 时早期几乎每条 rollout 都会被截断，读结果时要注明。
 它不在对照组里，曲线不能和 16k 的 run 逐步比较。
 
 ```bash

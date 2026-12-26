@@ -2,11 +2,12 @@
 # Table 6 and rltt_experiments/run_rltt.slurm). Saved at the user's request (2026-12-13): the
 # comparison-group RLTT run (rltt_baseline_1p4b_8gpu.yaml, generations up to 16,384 tokens)
 # diverged, so this config trains RLTT at the lengths and run length its authors used.
-# = rltt_baseline_1p4b_8gpu.yaml with three keys changed and its own wandb naming
+# = rltt_baseline_1p4b_8gpu.yaml with four keys changed and its own wandb naming
 #   (tests/test_rltt_baseline.py::test_rltt_paper_config checks that nothing else differs):
 #     max_completion_length 2048   (paper Table 6; the group: 16,384)
 #     max_prompt_length     1024   (run_rltt.slurm default; the group: 2,048)
 #     max_steps             70     (see below; the group: 100)
+#     train_file            the 8,417-row set (user 2026-12-26; the group: 14,684 rows)
 # NOT a member of a comparison group (MATCHED_GROUPS): the lengths and the run length are shared
 # settings, so its curves are not comparable step by step with the 16,384-token runs. Report it
 # as "RLTT at the authors' settings"; the 16k RLTT run stays the matched comparison.
@@ -19,8 +20,10 @@
 # accumulation 1, 70 steps = 70 updates = 4,480 prompts. Warmup: 10% of the 70 updates = 7.
 #
 # What stays ours, not the paper's:
-# - data: the 14,684-row DeepMath set (AGENTS.md rule 1; the paper trains on MATH);
-# - model: Ouro-1.4B-Thinking (the paper: 2.6B); seed 42;
+# - data: the 8,417 DeepMath rows of the 2.6B group (passes 1/4 and 2/4; AGENTS.md rule 1, user
+#   2026-12-26; the paper trains on MATH). The base model averages about 10,000 tokens on them,
+#   so at 2,048 tokens nearly every early rollout is truncated;
+# - model: Ouro-1.4B-Thinking (the paper: 1.4B and 2.6B); seed 42;
 # - KL: off (args.beta 0; the paper lists 1e-3). The vendor RLTT script registers no reference
 #   model, so its KL term is taken against the rollout policy and is identically 0 with one
 #   update per step; turning it off changes nothing in the gradient;
@@ -46,10 +49,10 @@ args:  # keys = dest names of the vendor rltt_train.py argparse options
   no_gradient_checkpointing: false                   # GRPO script: checkpointing always on
   ref_offload: true                                  # GRPO config: ref.fsdp_config.param_offload
 
-  # data: the 14,684-row merged filtered set (AGENTS.md rule 1; the launcher refuses any other
-  # file), prompts used unchanged;
+  # data: the 8,417 rows of the 14,684-row set that the base model solved 1/4 or 2/4 times
+  # (AGENTS.md rule 1, user 2026-12-26; the launcher refuses any other file), prompts unchanged;
   # MATH-500 for optional validation
-  train_file: ${oc.env:LOOPRL_TRAIN_FILE}
+  train_file: ${oc.env:LOOPRL_TRAIN_FILE_2P6B}  # 8,417 rows, passes 1-2/4
   math500_test_file: ${oc.env:LOOPRL_MATH500_JSONL}
   max_prompt_length: 1024       # RLTT run_rltt.slurm default (the longest training prompt is 743 tokens)
   max_completion_length: 2048   # RLTT paper Table 6 (the comparison group uses 16,384)
