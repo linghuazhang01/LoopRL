@@ -12,7 +12,7 @@
 
 ## 1. 训练数据：1.4B 用 14,684 条合并过滤训练集，2.6B 用其中答对 1/4、2/4 的 8,417 条
 
-- 所有 1.4B 训练（GRPO、RLTT、PLC 及其他方法，正式实验和消融；唯一例外是下面的 RLTT 论文设置）都用同一份数据：
+- 所有 1.4B 训练（GRPO、RLTT、PLC 及其他方法，正式实验和消融）都用同一份数据：
   **14,684 条合并过滤训练集**；2.6B 用它的子集（见下面“2.6B 的例外”）。它由 12K 批次过滤出的 2,865 条和 rest45K 批次过滤出的
   11,819 条合并而成。
 
@@ -35,12 +35,9 @@
   | Parquet SHA256 | `ba783e1d003a666941d25636cec4d71ba7bda73ad9afde8d8d4ed4692e417b51` |
   | 环境变量 | `LOOPRL_TRAIN_FILE_2P6B`（2.6B 配置的 `args.train_file`） |
 
-  launcher 按 `model.num_hidden_layers` 选要求的文件：48 层要求 8,417 条这份，其余要求 14,684 条那份（例外见下一条）；
+  launcher 按 `model.num_hidden_layers` 选要求的文件：48 层要求 8,417 条这份，其余要求 14,684 条那份；
   拿错了文件就拒绝启动。dry-run 的 `train_file_required` 写出这次要求的是哪一份。
-- **RLTT 论文设置的例外（用户 2026-12-26）**：`configs/rltt_paper_1p4b_8gpu.yaml`（1.4B，生成上限 2,048）也用上面这份
-  8,417 条，`args.train_file` 读 `LOOPRL_TRAIN_FILE_2P6B`。launcher 只对“方法是 RLTT 且 `max_completion_length` 为
-  2,048”放行；其余 1.4B 训练（包括对照组里生成 16,384 的 RLTT）仍用 14,684 条。
-- **启动训练前必须核对**：文件的 SHA256 等于对应的值，行数为 14,684（1.4B）或 8,417（2.6B 和 RLTT 论文设置）。
+- **启动训练前必须核对**：文件的 SHA256 等于对应规模的值，行数为 14,684（1.4B）或 8,417（2.6B）。
   任一项不符就不启动，先告诉用户。
 - 2026-12-18 之前跑过的 2.6B run 用的是 14,684 条，和之后的 2.6B run 不是同一个训练集，不能放在一起比较。
 - 不要用下面这些数据训练：仓库里的 2,865 条分量
@@ -70,7 +67,7 @@
 2. 把下面这些内容完整告诉用户，再启动训练：
    - **代码**：`git rev-parse HEAD`、分支名（必须是 `main`）、工作区是否干净。
    - **配置文件**和全部**命令行覆盖**（`cli_overrides`）。
-   - **环境变量**的实际值：`LOOPRL_TRAIN_FILE`（2.6B 和 RLTT 论文设置是 `LOOPRL_TRAIN_FILE_2P6B`）、`LOOPRL_MODEL_DIR`、`LOOPRL_OURO_DIR`、
+   - **环境变量**的实际值：`LOOPRL_TRAIN_FILE`（2.6B 是 `LOOPRL_TRAIN_FILE_2P6B`）、`LOOPRL_MODEL_DIR`、`LOOPRL_OURO_DIR`、
      `LOOPRL_MATH500_JSONL`、`LOOPRL_OUTPUT_DIR`。
    - **数据核对结果**：dry-run 输出的 `train_file_check`（SHA256、行数）、`train_file_required`（这个规模要求的那一份），以及 `policy_violations`
      （必须为空）。

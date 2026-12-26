@@ -75,7 +75,7 @@ launcher 会强制检查 `AGENTS.md` 的规则 1、2、4（训练文件 SHA256 �
 | 1.4B / 2.6B：冻结变尖老师（老师 ∝ (P⁽⁴⁾_base)^1.5，没有 loop-1 项） | — | — | `grpo_k2_sharpened_1p4b_8gpu.yaml` / `grpo_k2_sharpened_2p6b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B：冻结 w = 0（老师是 base 自己的第 4 轮） | — | — | `grpo_k2_w0_1p4b_8gpu.yaml`（方法段 `opd`） |
 | 1.4B：GRPO + clip-higher（`clip_ratio_high` 0.28） | `grpo_cliphigher_1p4b_8gpu.yaml` | — | — |
-| 1.4B：RLTT 按原论文设置（**不在对照组里**：生成 2,048、prompt 1,024、70 步、训练集 8,417 条；见下） | — | `rltt_paper_1p4b_8gpu.yaml` | — |
+| 1.4B：RLTT 按原论文的生成长度（**不在对照组里**：生成 2,048，其余与对照组一致；见下） | — | `rltt_paper_1p4b_8gpu.yaml` | — |
 
 组内**允许**不同的只有：
 
@@ -92,16 +92,13 @@ launcher 会强制检查 `AGENTS.md` 的规则 1、2、4（训练文件 SHA256 �
   是它的方法（DAPO clip-higher），登记在测试的 `METHOD_VERL_OVERRIDES`；其余与 GRPO 配置相同
   （`test_cliphigher_config_is_the_grpo_config_with_clip_ratio_high`）。
 
-- 例外（用户 2026-12-13）：`rltt_paper_1p4b_8gpu.yaml` 是 RLTT 按它自己论文的设置（arXiv 2602.10520 Table 6 和
-  `run_rltt.slurm`），因为对照组里 16,384 token 的 RLTT 训飞了。它 = `rltt_baseline_1p4b_8gpu.yaml` 改四个键和 wandb 命名
-  （`test_rltt_paper_config` 检查）：`max_completion_length` 2048、`max_prompt_length` 1024、`max_steps` 70，
-  训练集换成 2.6B 组的 8,417 条（`LOOPRL_TRAIN_FILE_2P6B`，用户 2026-12-26，`AGENTS.md` 规则 1 的例外）。初始模型在这些题上
-  平均约 10,000 token，2,048 下早期几乎每条 rollout 都会被截断，读结果时要注明。
-  论文是每批 32 题 × 8、累积 2、140 步；原作循环把 2 批 rollout 拼成一次更新，等于每次更新 64 题、共 70 次更新，
-  verl 0.9.1 路径不支持跨批累积，所以直接写成 64 题 × 8、累积 1、70 步（warmup 7 步）。数据（8,417 条）、模型（1.4B）、
-  KL 关闭、`exit_pdf` 权重仍是我们的（论文：MATH、1.4B 和 2.6B、β 1e-3；原作没有参考模型，KL 对 rollout 策略算、每步一次更新时恒为 0）。
-  长度、步数和训练集是共享键，所以它**不登记在 `MATCHED_GROUPS`**，曲线不能和 16k 的 run 逐步比较；论文里写成“RLTT，原作设置”，
-  16k 的 RLTT 仍是对照组里的那一行。改 1.4B 的 RLTT 配置时要同步改它。
+- 例外（用户 2026-12-13，2026-12-26 改定）：`rltt_paper_1p4b_8gpu.yaml` 是 RLTT 按它自己论文的**生成长度**（arXiv 2602.10520
+  Table 6，2,048 token），因为对照组里 16,384 token 的 RLTT 训飞了。它 = `rltt_baseline_1p4b_8gpu.yaml` 只改 `max_completion_length` 2048 和 wandb 命名
+  （`test_rltt_paper_config` 检查）。其余都与对照组一致（14,684 条训练集、prompt 2,048、64 题 × 8、100 步；2026-12-26 之前是 prompt 1,024、70 步）。
+  所以它不是论文的完整设置（论文：MATH、每批 32 题 × 8、累积 2、140 步、β 1e-3），写论文时只能说“生成长度按 RLTT 论文”。
+  初始模型在这份训练集上平均约 9,400 token，2,048 下早期几乎每条 rollout 都会被截断，读结果时要注明。
+  生成长度是共享键，所以它**不登记在 `MATCHED_GROUPS`**，曲线不能和 16k 的 run 逐步比较；16k 的 RLTT 仍是对照组里的那一行。
+  改 1.4B 的 RLTT 配置时要同步改它。
 
 其余一切（数据、prompt / 生成长度、每步题数 × 采样数、步数、梯度累积、mini-batch、学习率与调度、
 betas、weight decay、梯度裁剪、KL 系数、temperature、seed、vLLM 参数、checkpoint 内容、`model.num_hidden_layers`、
@@ -165,7 +162,7 @@ betas、weight decay、梯度裁剪、KL 系数、temperature、seed、vLLM 参�
 2026-12-12 之前没有跑过 2.6B 的正式 run。
 训练集（用户 2026-12-18，`AGENTS.md` 规则 1）：1.4B 用 14,684 条（`LOOPRL_TRAIN_FILE`）；2.6B 用其中初始模型答对 1/4、2/4 的
 8,417 条（仓库 `data/deepmath14684_passes1to2_8417/train.parquet`，`LOOPRL_TRAIN_FILE_2P6B`），所有 48 层配置的
-`args.train_file` 都是 `${oc.env:LOOPRL_TRAIN_FILE_2P6B}`。launcher 按层数检查对应文件的 SHA256 和行数，拿错文件就拒绝（例外：`rltt_paper_1p4b_8gpu.yaml` 也用 8,417 条，用户 2026-12-26）。
+`args.train_file` 都是 `${oc.env:LOOPRL_TRAIN_FILE_2P6B}`。launcher 按层数检查对应文件的 SHA256 和行数，拿错文件就拒绝。
 2.6B 每步 32 题，100 步共 3,200 题，约 0.38 遍；之前的 2.6B run（如果有）用的是 14,684 条，不能和之后的比。
 跨规模比较的测试（`pop_train_files`）把 `train_file` 当作两组之间允许的差别。
 `test_matched_groups_are_one_update_per_step` 锁定这些值，改动要整组一起改。

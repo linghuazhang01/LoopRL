@@ -665,29 +665,25 @@ def test_each_method_differs_between_sizes_only_in_model_and_batch(env, method):
 
 
 def test_rltt_paper_config(env):
-    # user 2026-12-13: RLTT at its paper settings (arXiv 2602.10520, Table 6): generations up to
-    # 2,048 tokens, prompts up to 1,024, and the paper's 140 rollout batches of 32 prompts with
-    # accumulation 2 written as 70 steps of 64 prompts. Everything else is the 1.4B RLTT config.
-    # Training set: the 2.6B group's 8,417 rows (user 2026-12-26).
-    # It is not in MATCHED_GROUPS: lengths, run length and data are shared settings.
+    # user 2026-12-13 / 12-26: RLTT at its paper's generation length (arXiv 2602.10520, Table 6:
+    # 2,048 tokens). Everything else, the 14,684-row training set included, is the 1.4B RLTT
+    # config. It is not in MATCHED_GROUPS: the generation length is a shared setting.
     name = "rltt_paper_1p4b_8gpu.yaml"
     assert all(name not in group.values() for group in MATCHED_GROUPS.values())
     paper = OmegaConf.to_container(rcfg.load_config(str(paths.config_file(name))))
     group = OmegaConf.to_container(rcfg.load_config(str(paths.config_file(
         MATCHED_GROUPS["1.4B"]["rltt"]))))
-    for key, new, old in (("max_completion_length", 2048, 16384), ("max_prompt_length", 1024, 2048),
-                          ("max_steps", 70, 100)):
-        assert paper["args"].pop(key) == new and group["args"].pop(key) == old, key
-    assert paper["args"].pop("train_file") == ENV["LOOPRL_TRAIN_FILE_2P6B"]
-    assert group["args"].pop("train_file") == ENV["LOOPRL_TRAIN_FILE"]
-    assert paper["wandb"].pop("run_name") == "rltt-paper-len2048-1p4b"
+    assert paper["args"].pop("max_completion_length") == 2048
+    assert group["args"].pop("max_completion_length") == 16384
+    assert paper["args"]["train_file"] == ENV["LOOPRL_TRAIN_FILE"]
+    assert paper["wandb"].pop("run_name") == "rltt-gen2048-1p4b"
     assert group["wandb"].pop("run_name") is None
-    assert "paper-settings" in paper["wandb"].pop("tags")
+    assert "gen-2048" in paper["wandb"].pop("tags")
     group["wandb"].pop("tags")
     assert paper == group
     args = paper["args"]
-    # 70 updates x 64 prompts = the paper's 140 x 32 prompts; one update per step
-    assert args["num_prompts_per_batch"] * 70 == 32 * 140 and args["num_generations"] == 8
+    assert args["max_prompt_length"] == 2048 and args["max_steps"] == 100
+    assert args["num_prompts_per_batch"] == 64 and args["num_generations"] == 8
     assert args["gradient_accumulation_steps"] == 1 and args["loop_weighting"] == "exit_pdf"
     assert args["learning_rate"] == 1e-6 and args["weight_decay"] == 0.1
     assert args["max_grad_norm"] == 0.1 and args["warmup_ratio"] == 0.1
@@ -703,8 +699,8 @@ def test_rltt_paper_dry_run(env, capsys, monkeypatch):
     assert launch.main(["--config", str(config), "--dry-run"]) == 0
     resolved = json.loads(capsys.readouterr().out)
     vendor = resolved["vendor_args"]
-    assert vendor["max_completion_length"] == 2048 and vendor["max_prompt_length"] == 1024
-    assert vendor["max_steps"] == 70 and vendor["num_prompts_per_batch"] == 64
+    assert vendor["max_completion_length"] == 2048 and vendor["max_prompt_length"] == 2048
+    assert vendor["max_steps"] == 100 and vendor["num_prompts_per_batch"] == 64
     assert resolved["trainer"] == "rltt"
     assert resolved["reference_policy"].startswith("none")
 
@@ -853,23 +849,6 @@ def test_project_rules_pin_the_8417_row_set_for_2p6b(env):
     large = rcfg.required_train_file(rcfg.load_config(str(GRPO_CONFIG)))
     assert (small["size"], small["rows"], small["env"]) == ("1.4B", 14684, "LOOPRL_TRAIN_FILE")
     assert (large["size"], large["rows"], large["env"]) == ("2.6B", 8417, "LOOPRL_TRAIN_FILE_2P6B")
-
-
-def test_only_rltt_at_its_paper_length_uses_the_8417_row_set_on_1p4b(env):
-    # user 2026-12-26: rltt_paper_1p4b_8gpu.yaml trains on the 2.6B group's set
-    def rows(name, *overrides):
-        cfg = rcfg.load_config(str(paths.config_file(name)), list(overrides))
-        return rcfg.required_train_file(cfg)["rows"]
-
-    paper = "rltt_paper_1p4b_8gpu.yaml"
-    short = "args.max_completion_length=2048"
-    assert rows(paper) == 8417
-    assert rows(paper, "args.max_completion_length=16384") == 14684
-    assert rows(MATCHED_GROUPS["1.4B"]["rltt"]) == 14684
-    # the other methods keep the 14,684-row set at any length, also those with trainer rltt
-    for name in ("grpo_baseline_1p4b_8gpu.yaml", "plc_grpo_loopaux_1p4b_8gpu.yaml",
-                 "extrap_grpo_loopcd_1p4b_8gpu.yaml", "opd_loopcd_1p4b_8gpu.yaml"):
-        assert rows(name, short) == 14684, name
 
 
 def test_repository_copy_of_the_2p6b_set_matches_the_rule():
